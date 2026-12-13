@@ -1,7 +1,8 @@
 # no-avx
 
 AI coding agents — **opencode**, **Cline CLI**, **Claude Code**, **Antigravity CLI** — on old x86-64 PCs: Core 2 Duo/Quad, Pentium
-Dual-Core, Celeron, Athlon 64 X2, Phenom II and anything else without SSE4.2/POPCNT/AVX.
+Dual-Core, Celeron, Athlon 64 X2, Phenom II and anything else without SSE4.2/POPCNT/AVX. Also the
+**Tailwind CSS standalone CLI**, which crashes on the same CPUs for the same reason.
 
 ## Current builds
 
@@ -11,6 +12,7 @@ Dual-Core, Celeron, Athlon 64 X2, Phenom II and anything else without SSE4.2/POP
 | opencode | 2.5.1 | `opencode-v2.5.1-legacy` |
 | opencode, 1.x line | 1.19.6 | `opencode-v1.19.6-legacy` |
 | Cline CLI | 3.0.76 | `cline-v3.0.76-legacy` |
+| Tailwind CSS standalone CLI | 4.3.5 | `tailwindcss-v4.3.5-legacy` |
 | Claude Code | newest at install time | official binary, through QEMU where it crashes |
 | Antigravity CLI | newest at install time | official binary, through QEMU where it crashes |
 
@@ -18,7 +20,7 @@ The installer takes the newest of each. See [Changes](#changes) for what was don
 
 ## Symptoms this fixes
 
-On an old PC, `opencode`, `cline`, `claude`, `bun` or `agy` dies right away with one of:
+On an old PC, `opencode`, `cline`, `claude`, `bun`, `agy` or `tailwindcss` dies right away with one of:
 
 ```
 Illegal instruction (core dumped)
@@ -34,7 +36,7 @@ can't run; if `cx16` is there, these can. (The first single-core Athlon 64s and 
 
 ## Why the official builds crash (`Illegal instruction (core dumped)`)
 
-opencode and Cline are `bun build --compile` executables: the Bun runtime is inside them. Bun 1.4's only x64 build
+opencode, Cline and the Tailwind CSS standalone CLI are `bun build --compile` executables: the Bun runtime is inside them. Bun 1.4's only x64 build
 is its "baseline", compiled with `-march=nehalem` (2008): SSE4.1, SSE4.2 and POPCNT are assumed everywhere, in Bun's
 Rust and C++ code, its dependencies and JavaScriptCore. A Pentium Dual-Core / Core 2 has SSSE3 at most, so the very
 first such instruction kills the process. (opencode's `-baseline` npm package even ships the same binary as the
@@ -50,6 +52,7 @@ Rebuilds the whole stack from upstream sources with one change of CPU floor — 
 | `1. WebKit` | JavaScriptCore + ICU (Bun's `bun-webkit-linux-amd64`) | oven-sh/WebKit at the commit the Bun release pins, its own Dockerfile and toolchain image, `MARCH_FLAG` changed, plus [two patches](patches/webkit): WebAssembly `floor`/`ceil`/`trunc`/`nearest` used `roundss`/`roundsd` (SSE4.1) without a CPU check in the interpreter (IPInt) and the BBQ/OMG JITs; both now fall back to SSE2 |
 | `2. Bun` | `bun` 1.4.x | oven-sh/bun + [`patches/bun`](patches/bun): the CPU floor (C/C++, Rust `target-cpu`/features), libspng's SSE4.1 filter level, the WebKit download URL, and bun's own static ISA verifier lowered to SSE2 |
 | `3. Apps` | `opencode` (1.x and 2.x), `cline` | their own release build scripts, run by the legacy bun so `--compile` embeds it; opencode 2.x (`packages/cli`) is built as upstream's release workflow does, models catalog first; Cline gets [one patch](patches/cline) that disables auto-update to the official AVX build, and the build step makes `node-machine-id` read `/proc/sys/kernel/hostname` instead of running `hostname`, which Arch lacks. Cline's build refuses to run when its bundled license notices are for another Bun version, so its own `update-bun-runtime.ts` rewrites them first |
+| `3. Apps` | `tailwindcss` (the standalone CLI) | built as upstream's release workflow does (pnpm, turbo, then `packages/@tailwindcss-standalone/scripts/build.ts`), with that script run by the legacy bun and cut down to the Linux x64 target. Its class scanner (Oxide, Rust) is compiled from source; Lightning CSS and the file watcher are the prebuilt npm packages. No source patch |
 | `5. Installer` | — | runs `install.sh` for real on every change to it and starts each tool |
 | `6. Whole system` | — | a whole Linux VM on an emulated Core 2: see [below](#the-whole-system-test) |
 | `7. Claude Code` | — | Claude Code is closed source, built on Anthropic's own Bun, so it cannot be rebuilt on the legacy one. The official binary runs from Nehalem (2008, SSE4.2) on and dies on a Core 2 at an SSE4.1 `ptest`. The installer runs it through `qemu-x86_64 -cpu max` when it detects that: see [Claude Code](#claude-code) |
@@ -72,6 +75,17 @@ hardware does. A control run of the official binary on the same model must SIGIL
   Bun.serve/WebSocket.
 - `ci/same-runtime.sh` proves each app embeds the legacy runtime byte-for-byte (`.text`).
 - opencode: CLI commands, `serve` HTTP API (1.x), and the full TUI in a pseudo-terminal; Cline: CLI, hub, full TUI.
+- Tailwind CSS: `ci/tailwind-test.sh` builds a project that uses the bundled typography and forms plugins and a
+  JS config, again with `--minify` (Lightning CSS), and in `--watch` mode, where a new class in a new file must
+  reach the stylesheet. The official `tailwindcss-linux-x64` is the control: it must die on the same models.
+
+### Tailwind CSS's native parts
+
+The standalone CLI embeds three native libraries besides Bun. Oxide, the class scanner, is compiled here from its
+Rust source with Rust's default x86-64 target; Lightning CSS and the file watcher are the prebuilt npm packages.
+`ci/isascan.sh` finds AVX, BMI1 and SSSE3 instructions in Oxide and Lightning CSS (none in the watcher). They sit
+behind run-time CPU checks: the builds, `--minify` and `--watch` all ran on the three emulated CPUs without one
+illegal instruction, while the official binary died on each at start.
 
 ### What opencode 2.x adds
 
@@ -158,6 +172,16 @@ only some of them, list them at the end:
 curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- opencode cline
 ```
 
+The Tailwind CSS standalone CLI is installed only when you name it:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- tailwindcss
+```
+
+It becomes `~/.local/bin/tailwindcss`. Tools that download the official binary themselves can be pointed at it:
+Phoenix's `tailwind` package with `config :tailwind, path: Path.expand("~/.local/bin/tailwindcss")`,
+`tailwindcss-rails` with `TAILWINDCSS_INSTALL_DIR=~/.local/bin`.
+
 **2. Open a new terminal**
 
 The terminal you installed from still remembers the old programs. Close it and open a new one.
@@ -213,7 +237,7 @@ where programs are) or run the installer again.
 ## Rebuilding for a new upstream release
 
 Run the workflows in order from the Actions tab with the new versions: `1. WebKit` (Bun version) →
-`2. Bun` (Bun version) → `3. Apps` (Bun, opencode and Cline versions) → `6. Whole system`.
+`2. Bun` (Bun version) → `3. Apps` (Bun, opencode, Cline and Tailwind CSS versions) → `6. Whole system`.
 
 - `1. WebKit` is only needed when the Bun release pins a new WebKit commit (1.4.5 uses the same one as 1.4.4).
 - GitHub's "latest release" of opencode points at the 1.x line; look at the release list for the newest 2.x.
@@ -224,6 +248,12 @@ Run the workflows in order from the Actions tab with the new versions: `1. WebKi
   pinned commit and keeps a copy.
 
 ## Changes
+
+**2026-12-13**
+
+- New: the **Tailwind CSS standalone CLI** (4.3.5), built by `3. Apps`, installed with `install.sh tailwindcss`
+  (only when named), tested by `ci/tailwind-test.sh` under the emulated CPUs, by `5. Installer` and inside the
+  emulated Core 2 VM (`6. Whole system`, which can now run with `tests` = `tailwindcss` alone).
 
 **2026-12-11**
 
@@ -257,4 +287,4 @@ Run the workflows in order from the Actions tab with the new versions: `1. WebKi
 
 The scripts, workflows and docs in this repo are [MIT](LICENSE). Each file in [`patches/`](patches) modifies an
 upstream project and is under that project's license (WebKit: BSD/LGPL, Bun: MIT, Cline: Apache-2.0), and so are
-the binaries the workflows build.
+the binaries the workflows build (opencode and Tailwind CSS: MIT).

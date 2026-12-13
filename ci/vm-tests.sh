@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs inside a VM whose CPU is an emulated Core 2 (workflow "6. Whole system"), after install.sh: uses bun,
-# opencode, cline and claude the way a person would, including the separate programs they start. Any illegal instruction,
+# opencode, cline, tailwindcss and claude the way a person would, including the separate programs they start. Any illegal instruction,
 # in any process, also lands in the kernel log, which the workflow checks afterwards.
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH" OPENCODE_DISABLE_AUTOUPDATE=1 CLINE_NO_AUTO_UPDATE=1
@@ -83,8 +83,13 @@ claude_tests() {
   mkdir -p "$HOME/proj" && cd "$HOME/proj" || exit 1
   check "claude TUI stays up and draws" tui 600 claude
 }
-if [ "${ONLY:-}" = claude ]; then
-  claude_tests
+# The Tailwind CSS standalone CLI: builds with its bundled plugins and a JS config, --minify, --watch.
+tailwind_tests() {
+  step "tailwindcss: builds, plugins, --minify and --watch"
+  check "tailwindcss builds a project" env LIMIT=900 bash "$(dirname "$0")/tailwind-test.sh" "$HOME/.local/bin/tailwindcss"
+}
+if [ "${ONLY:-}" = claude ] || [ "${ONLY:-}" = tailwindcss ]; then
+  if [ "$ONLY" = claude ]; then claude_tests; else tailwind_tests; fi
   echo
   [ $failed -eq 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
   exit $failed
@@ -165,6 +170,7 @@ cline hub stop || true
 mkdir -p "$work/proj" && cd "$work/proj" || exit 1
 check "cline TUI stays up and draws" tui 150 cline
 
+[ -x "$HOME/.local/bin/tailwindcss" ] && tailwind_tests
 [ -x "$HOME/.local/bin/claude" ] && claude_tests
 
 echo

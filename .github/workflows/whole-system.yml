@@ -25,7 +25,7 @@ on:
         description: "With stress: settings for that run, e.g. STRESS_APPS='opencode cline' STRESS_FTL=1 BUN_JSC_usePollingTraps=1"
         default: ""
       tests:
-        description: "all = bun, opencode, cline, then claude; claude = only Claude Code (through QEMU inside the VM)"
+        description: "all = bun, opencode, cline, tailwindcss, then claude; claude = only Claude Code (through QEMU inside the VM); tailwindcss = only Tailwind CSS"
         default: "all"
 
 permissions:
@@ -108,17 +108,18 @@ jobs:
       - name: Copy install.sh and the tests into the VM
         run: |
           scp -q -P 2222 -i "$RUNNER_TEMP/key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-            install.sh ci/vm-tests.sh tester@127.0.0.1:/tmp/
-      - name: Run install.sh in the VM (bun, opencode, cline)
+            install.sh ci/vm-tests.sh ci/tailwind-test.sh tester@127.0.0.1:/tmp/
+      - name: Run install.sh in the VM (bun, opencode, cline, tailwindcss)
         if: inputs.tests != 'claude'
         env:
           GH_TOKEN: ${{ github.token }}
+          TOOLS: ${{ inputs.tests == 'tailwindcss' && 'tailwindcss' || 'bun opencode cline tailwindcss' }}
         run: |
           set -euo pipefail
           # install.sh ends by starting each tool once; retry, so that an intermittent failure there does not hide
           # what the tests below are for.
           for attempt in 1 2 3; do
-            "$RUNNER_TEMP/vm" "GITHUB_TOKEN=$GH_TOKEN bash /tmp/install.sh bun opencode cline" && break
+            "$RUNNER_TEMP/vm" "GITHUB_TOKEN=$GH_TOKEN bash /tmp/install.sh $TOOLS" && break
             echo "::warning::install.sh failed (attempt $attempt)"
             [ $attempt -lt 3 ]
           done
@@ -126,7 +127,7 @@ jobs:
       # cannot, so that one start is an illegal instruction, on purpose, and the installer sets up QEMU's user-mode
       # emulator for it. Show that the kernel logged exactly that, then clear the log for the tests.
       - name: Run install.sh in the VM (claude)
-        if: inputs.stress == '0'
+        if: inputs.stress == '0' && inputs.tests != 'tailwindcss'
         run: |
           set -euo pipefail
           "$RUNNER_TEMP/vm" 'sudo dmesg -C; bash /tmp/install.sh claude'
@@ -139,7 +140,7 @@ jobs:
           "$RUNNER_TEMP/vm" 'sudo dmesg -C'
       - name: Use every tool on the emulated CPU
         run: |
-          "$RUNNER_TEMP/vm" "${{ inputs.stress_env }} STRESS=${{ inputs.stress }} ONLY=${{ inputs.tests == 'claude' && 'claude' || '' }} bash /tmp/vm-tests.sh"
+          "$RUNNER_TEMP/vm" "${{ inputs.stress_env }} STRESS=${{ inputs.stress }} ONLY=${{ inputs.tests != 'all' && inputs.tests || '' }} bash /tmp/vm-tests.sh"
       - name: No process anywhere in the VM hit an illegal instruction
         if: always()
         run: |

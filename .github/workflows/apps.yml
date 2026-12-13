@@ -1,8 +1,8 @@
-name: 3. opencode + Cline for legacy CPUs
+name: 3. opencode + Cline + Tailwind CSS for legacy CPUs
 
-# Builds opencode and the Cline CLI from source with their own release scripts, but running on the legacy Bun from
+# Builds opencode, the Cline CLI and the Tailwind CSS standalone CLI from source with their own release scripts, but running on the legacy Bun from
 # workflow 2: `bun build --compile` embeds the bun that runs it, so the apps inherit its CPU floor. Each binary is
-# checked to embed exactly that runtime, then exercised (CLI, server, full TUI) on emulated old CPUs.
+# checked to embed exactly that runtime, then exercised (CLI, server, full TUI, CSS builds) on emulated old CPUs.
 on:
   workflow_dispatch:
     # A release that already exists is never replaced: anything that pins its files' checksums would break.
@@ -18,6 +18,9 @@ on:
       cline_version:
         description: "Cline CLI release (cline/cline tag cli-v<version>); none to skip"
         default: "3.0.76"
+      tailwindcss_version:
+        description: "Tailwind CSS release (tailwindlabs/tailwindcss tag v<version>, 4.x); none to skip"
+        default: "4.3.5"
 
 permissions:
   contents: write
@@ -359,3 +362,106 @@ jobs:
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "opencode $VERSION for legacy x86-64 CPUs" \
               --notes "opencode $VERSION (anomalyco/opencode@v$VERSION) compiled with the legacy Bun $BUN_VERSION, so it runs on Core 2 / Pentium Dual-Core / Athlon 64 class CPUs. Tested under QEMU (Conroe, Opteron_G2, SSE2 floor): CLI and TUI. Don't run \`opencode upgrade\`: it would install the official build, which needs SSE4.2/AVX2."
           gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/opencode-linux-x64-legacy.tar.gz" "$RUNNER_TEMP/opencode-SHA256SUMS"
+
+  # The Tailwind CSS standalone CLI (packages/@tailwindcss-standalone): the CLI, three first-party plugins and three
+  # native parts in one `bun build --compile` executable. Upstream compiles it against Bun's baseline (Nehalem),
+  # which is what dies on older CPUs. Built here as upstream's release workflow does (pnpm, turbo, then its
+  # scripts/build.ts), with that script run by the legacy Bun and cut down to the Linux x64 target. Of the native
+  # parts, Oxide (the class scanner) is compiled here from its Rust source; Lightning CSS and the file watcher are
+  # the prebuilt npm packages, so they are scanned and every one of them is used on the emulated CPUs.
+  tailwindcss:
+    if: inputs.tailwindcss_version != '' && inputs.tailwindcss_version != 'none'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ inputs.tailwindcss_version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: legacy
+      - *setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/checkout@v4
+        with:
+          repository: tailwindlabs/tailwindcss
+          ref: v${{ inputs.tailwindcss_version }}
+          path: tailwindcss
+      - name: pnpm and Rust, the versions the release pins
+        working-directory: tailwindcss
+        run: |
+          set -euo pipefail
+          npm install -g "$(node -p "require('./package.json').packageManager.split('+')[0]")"
+          pnpm --version
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add wasm32-wasip1-threads
+          rustc --version
+      - name: pnpm install
+        working-directory: tailwindcss
+        run: pnpm install --frozen-lockfile --filter='!./playgrounds/*'
+      # Everything the standalone package depends on, but not the package itself: its `build` script would be run
+      # by the official Bun that pnpm installed into node_modules.
+      - name: Build the packages the CLI is made of (turbo)
+        working-directory: tailwindcss
+        env:
+          FEATURES_ENV: stable
+        run: pnpm exec turbo build --filter='@tailwindcss/standalone^...'
+      - name: Build (packages/@tailwindcss-standalone/scripts/build.ts, Linux x64 only)
+        working-directory: tailwindcss/packages/@tailwindcss-standalone
+        run: |
+          set -euo pipefail
+          sed -i -E "/name: 'tailwindcss-.*target: 'bun-/{/name: 'tailwindcss-linux-x64'/!d}" scripts/build.ts
+          [ "$(grep -c "name: 'tailwindcss-.*target: 'bun-" scripts/build.ts)" = 1 ] || { echo "::error::the target list of scripts/build.ts changed"; exit 1; }
+          grep -n "target: 'bun-" scripts/build.ts
+          [ "$(command -v bun)" = "$HOME/.bun/bin/bun" ]
+          bun ./scripts/build.ts
+          ls -la dist
+      - name: Check the embedded runtime is the legacy bun
+        run: bash legacy/ci/same-runtime.sh "$HOME/.bun/bin/bun" "tailwindcss/packages/@tailwindcss-standalone/dist/tailwindcss-linux-x64"
+      - name: Instruction census of the native parts
+        working-directory: tailwindcss
+        run: |
+          set -uo pipefail
+          find crates/node/npm/linux-x64-gnu node_modules/.pnpm \( -path '*lightningcss-linux-x64-gnu*' -o -path '*watcher-linux-x64-glibc*' -o -path '*crates/node/npm/linux-x64-gnu*' \) -name '*.node' -type f 2>/dev/null |
+            sort -u | while read -r f; do
+              echo "== $f"; bash "$GITHUB_WORKSPACE/legacy/ci/isascan.sh" "$f"
+            done
+      - name: Control — the official build must die with an illegal instruction on these CPUs
+        run: |
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/tailwindcss-official" "https://github.com/tailwindlabs/tailwindcss/releases/download/v$VERSION/tailwindcss-linux-x64"
+          chmod +x "$RUNNER_TEMP/tailwindcss-official"
+          bash legacy/ci/old-cpus.sh --expect-sigill "$RUNNER_TEMP/tailwindcss-official" --help
+      - name: Tailwind CSS on this machine's own CPU (the test itself must pass)
+        run: bash legacy/ci/tailwind-test.sh "tailwindcss/packages/@tailwindcss-standalone/dist/tailwindcss-linux-x64"
+      - name: Tailwind CSS on Core 2 / Athlon 64 / SSE2 floor
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          tw="$GITHUB_WORKSPACE/tailwindcss/packages/@tailwindcss-standalone/dist/tailwindcss-linux-x64"
+          bash legacy/ci/old-cpus.sh "$tw" --help
+          floor="qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-popcnt,-abm,-sse4a,-monitor,+cx16,+lahf-lm"
+          for cpu in Conroe Opteron_G2 "$floor"; do
+            echo "::group::[$cpu]"
+            bash legacy/ci/tailwind-test.sh "$tw" qemu-x86_64 -cpu "$cpu"
+            echo "::endgroup::"
+          done
+      - name: Package
+        run: |
+          set -euo pipefail
+          tar -czf "$RUNNER_TEMP/tailwindcss-linux-x64-legacy.tar.gz" -C "tailwindcss/packages/@tailwindcss-standalone/dist" tailwindcss-linux-x64
+          (cd "$RUNNER_TEMP" && sha256sum tailwindcss-linux-x64-legacy.tar.gz > tailwindcss-SHA256SUMS && cat tailwindcss-SHA256SUMS)
+      - name: Publish release tailwindcss-v${{ inputs.tailwindcss_version }}-legacy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="tailwindcss-v$VERSION-legacy"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -q 'legacy.tar.gz$'; then
+            echo "::warning::$tag is already published and was left as it is: its checksum may be pinned elsewhere. Delete the release first to replace it."; exit 0
+          fi
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "Tailwind CSS $VERSION standalone CLI for legacy x86-64 CPUs" \
+              --notes "The Tailwind CSS $VERSION standalone CLI (tailwindlabs/tailwindcss@v$VERSION, unmodified source) compiled with the legacy Bun $BUN_VERSION, so it runs on Core 2 / Pentium Dual-Core / Athlon 64 class CPUs. Linux x64 (glibc) only. Tested under QEMU (Conroe, Opteron_G2, SSE2 floor): builds with the bundled plugins and a JS config, --minify and --watch. The archive holds one file, \`tailwindcss-linux-x64\`, a drop-in for the official one."
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/tailwindcss-linux-x64-legacy.tar.gz" "$RUNNER_TEMP/tailwindcss-SHA256SUMS"

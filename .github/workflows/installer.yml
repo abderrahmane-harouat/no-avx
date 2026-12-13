@@ -4,7 +4,7 @@ name: 5. Installer
 # that each command starts. Run it after publishing new builds too.
 on:
   push:
-    paths: [install.sh, .github/workflows/installer.yml]
+    paths: [install.sh, ci/tailwind-test.sh, .github/workflows/installer.yml]
   workflow_dispatch:
 
 permissions:
@@ -54,3 +54,18 @@ jobs:
           "$LEGACY_BIN_DIR/bun" --version
           OPENCODE_DISABLE_AUTOUPDATE=1 "$LEGACY_BIN_DIR/opencode" --version
           CLINE_NO_AUTO_UPDATE=1 "$LEGACY_BIN_DIR/cline" --version
+
+      # Tailwind CSS is installed only when named. Then build a stylesheet with it, plugins and watcher included.
+      - name: Tailwind CSS (installed only when named), without and with a terminal
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export LEGACY_BIN_DIR="$RUNNER_TEMP/bin4" LEGACY_SHARE_DIR="$RUNNER_TEMP/share4" HOME="$RUNNER_TEMP/home4"
+          export LANG=C.UTF-8
+          mkdir -p "$HOME"
+          bash install.sh tailwind | tee "$RUNNER_TEMP/tailwind.log"
+          grep -q "tailwindcss works: .*tailwindcss v[0-9]" "$RUNNER_TEMP/tailwind.log"
+          TERM=xterm script -qefc "bash install.sh tailwindcss" /dev/null
+          [ ! -e "$LEGACY_BIN_DIR/opencode" ]
+          bash ci/tailwind-test.sh "$LEGACY_BIN_DIR/tailwindcss"

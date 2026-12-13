@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Install opencode, Cline CLI and Bun built for old x86-64 CPUs (Core 2, Pentium Dual-Core, Celeron, Athlon 64 X2,
-# Phenom II, ...), and make Claude Code and the Antigravity CLI usable on them.
+# Install opencode, Cline CLI, Bun and the Tailwind CSS standalone CLI built for old x86-64 CPUs (Core 2, Pentium
+# Dual-Core, Celeron, Athlon 64 X2, Phenom II, ...), and make Claude Code and the Antigravity CLI usable on them.
 #
 #   curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash
 #   curl -fsSL .../install.sh | bash -s -- opencode cline      # only some of: bun opencode cline agy claude
+#   curl -fsSL .../install.sh | bash -s -- tailwindcss         # Tailwind CSS: installed only when named
 #
 # Installs into ~/.local/bin (override with LEGACY_BIN_DIR). Any x86_64 Linux with glibc 2.17+: Debian/Ubuntu/Mint,
 # Arch, Fedora and openSUSE get QEMU (for agy and claude) from their package manager when it is needed.
@@ -101,8 +102,9 @@ for i in "${!tools[@]}"; do
   case "${tools[$i]}" in
     antigravity) tools[i]=agy ;;
     claude-code) tools[i]=claude ;;
-    bun | opencode | cline | agy | claude) ;;
-    *) die "unknown tool '${tools[$i]}' (choose from: bun opencode cline agy claude)" ;;
+    tailwind) tools[i]=tailwindcss ;;
+    bun | opencode | cline | agy | claude | tailwindcss) ;;
+    *) die "unknown tool '${tools[$i]}' (choose from: bun opencode cline agy claude tailwindcss)" ;;
   esac
 done
 say "Installing old-CPU builds of: ${tools[*]}"
@@ -184,6 +186,22 @@ install_cline() {
   ln -sf "$SHARE/cline/cli-linux-x64/bin/cline" "$BIN/cline"
   ok "installed $(short "$BIN/cline")"
   started cline "$BIN/cline" --version
+}
+
+# The Tailwind CSS standalone CLI: one file, named tailwindcss-linux-x64 like the official one it replaces.
+download_tailwindcss() {
+  local tag; tag=$(latest_tag tailwindcss-v) || true
+  [ -n "$tag" ] || die "no legacy tailwindcss release found in $REPO"
+  step "tailwindcss  ${D}$tag$N"
+  fetch "$tag" tailwindcss-linux-x64-legacy.tar.gz tailwindcss-SHA256SUMS
+}
+install_tailwindcss() {
+  spin "unpacking" tar -xzf "$tmp/tailwindcss-linux-x64-legacy.tar.gz" -C "$tmp" || fail "could not unpack tailwindcss"
+  install -m755 "$tmp/tailwindcss-linux-x64" "$BIN/tailwindcss"
+  rm -f "$tmp/tailwindcss-linux-x64" "$tmp/tailwindcss-linux-x64-legacy.tar.gz"
+  ok "installed $(short "$BIN/tailwindcss")"
+  # It has no --version; the first line of its help is "≈ tailwindcss v4.3.5" (coloured, unless NO_COLOR is set).
+  started tailwindcss env NO_COLOR=1 "$BIN/tailwindcss" --help
 }
 
 # Closed-source tools (Antigravity CLI, Claude Code) cannot be rebuilt. If the official binary runs here, it is used
@@ -311,7 +329,7 @@ feed_tags() {
   curl -fsSL --retry 3 "https://github.com/$1/releases.atom" | grep -o '/releases/tag/[^"]*' |
     sed 's|.*/|"tag_name": "|; s|$|"|' > "$2" && [ -s "$2" ]
 }
-case " ${tools[*]} " in *" bun "*|*" opencode "*|*" cline "*)
+case " ${tools[*]} " in *" bun "*|*" opencode "*|*" cline "*|*" tailwindcss "*)
   spin "looking up the newest builds" curl -fsSL --retry 3 ${auth[@]+"${auth[@]}"} -o "$tmp/releases.json" \
     "https://api.github.com/repos/$REPO/releases?per_page=100" ||
     spin "looking up the newest builds another way" feed_tags "$REPO" "$tmp/releases.json" ||
@@ -354,7 +372,7 @@ fi
 removal_hint() { # <tool> <path>
   local real; real=$(readlink -f "$2" 2>/dev/null || echo "$2")
   case "$real" in
-    */node_modules/*) case "$1" in opencode) echo "npm uninstall -g opencode-ai" ;; *) echo "npm uninstall -g $1" ;; esac ;;
+    */node_modules/*) case "$1" in opencode) echo "npm uninstall -g opencode-ai" ;; tailwindcss) echo "npm uninstall -g @tailwindcss/cli" ;; *) echo "npm uninstall -g $1" ;; esac ;;
     "$HOME/.opencode/"*) echo "rm -rf ~/.opencode   (and delete the ~/.opencode/bin PATH line in ~/.bashrc)" ;;
     "$HOME/.bun/bin/"*) [ "$1" = bun ] && echo "rm ~/.bun/bin/bun ~/.bun/bin/bunx" || echo "bun remove -g ${1/opencode/opencode-ai}" ;;
     "$HOME"/*) echo "rm '$2'" ;;

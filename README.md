@@ -62,54 +62,66 @@ CPU lacks AVX support, strange crashes may occur
 
 Works on any x86_64 Linux: Debian, Ubuntu, Mint, Arch Linux, Fedora, openSUSE...
 
-**1. Run the installer**
+**1. Run the command for the tool you want**
+
+**opencode**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- opencode
 ```
 
-**2. Open a new terminal**, so it finds the new programs.
-
-**3. Check** that the first line for each is in `~/.local/bin`, then use the tool as usual:
+**Cline CLI**
 
 ```sh
-which -a opencode cline
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- cline
 ```
 
-<details>
-<summary>👉 <b>Install only some of the tools</b></summary>
-
-<br />
-
-The installer sets up `bun`, `opencode`, `cline`, `agy` and `claude`. To install only some, name them at the end:
+**Claude Code**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- opencode cline
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- claude
 ```
 
-</details>
+**Antigravity CLI**
 
-<details>
-<summary>👉 <b>Install the Tailwind CSS standalone CLI</b></summary>
+```sh
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- agy
+```
 
-<br />
+**Bun**
 
-`tailwindcss` is installed only when you name it:
+```sh
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- bun
+```
+
+**Tailwind CSS standalone CLI**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- tailwindcss
 ```
 
-</details>
+**Several at once**: put their names one after another at the end, for example `opencode` and `cline`:
 
-<details>
-<summary>👉 <b>An older copy still comes first, or something else went wrong</b></summary>
+```sh
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- opencode cline
+```
 
-<br />
+**All of them except Tailwind CSS** (`bun`, `opencode`, `cline`, `agy` and `claude`): no name at all.
 
-See [Install: details and troubleshooting](docs/install.md).
+```sh
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash
+```
 
-</details>
+**2. Open a new terminal**, so it finds the new program.
+
+**3. Check** that the first line is in `~/.local/bin`, then use the tool as usual. For example, for opencode:
+
+```sh
+which -a opencode
+```
+
+If an older copy still comes first, or anything else goes wrong, see
+[Install: details and troubleshooting](docs/install.md).
 
 ## <a name="my-pc">🖥️ Is this for my PC?</a>
 

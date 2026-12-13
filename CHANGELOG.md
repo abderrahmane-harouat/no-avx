@@ -2,6 +2,10 @@
 
 ## 2026-12-13
 
+- New: the **MongoDB** server (9.0.9), built by the new workflow `8. MongoDB`, installed with
+  `install.sh mongodb` (only when named), tested by `ci/mongodb-test.sh` under the emulated CPUs, by
+  `5. Installer` and inside the emulated Core 2 VM.
+- The README is now a short front page; the details moved to `docs/` and this file.
 - New: the **Tailwind CSS standalone CLI** (4.3.5), built by `3. Apps`, installed with `install.sh tailwindcss`
   (only when named), tested by `ci/tailwind-test.sh` under the emulated CPUs, by `5. Installer` and inside the
   emulated Core 2 VM (`6. Whole system`, which can now run with `tests` = `tailwindcss` alone).

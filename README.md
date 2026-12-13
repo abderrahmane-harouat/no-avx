@@ -4,7 +4,7 @@
 
 ### Modern developer tools on old PCs
 
-Run **opencode**, **Cline**, **Claude Code**, **Antigravity**, **Bun** and **Tailwind CSS** on<br />
+Run **opencode**, **Cline**, **Claude Code**, **Antigravity**, **Bun**, **Tailwind CSS** and **MongoDB** on<br />
 Core 2, Pentium Dual-Core, Athlon 64 X2, Phenom II and other CPUs without SSE4.2 or AVX.
 
 <br />
@@ -16,6 +16,7 @@ Core 2, Pentium Dual-Core, Athlon 64 X2, Phenom II and other CPUs without SSE4.2
 <img src="https://img.shields.io/badge/-Claude%20Code-D97706?style=for-the-badge&logo=anthropic&logoColor=white" alt="Claude Code" />
 <img src="https://img.shields.io/badge/-Antigravity-4285F4?style=for-the-badge&logo=google&logoColor=white" alt="Antigravity" />
 <img src="https://img.shields.io/badge/-Tailwind%20CSS-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white" alt="Tailwind CSS" />
+<img src="https://img.shields.io/badge/-MongoDB-47A248?style=for-the-badge&logo=mongodb&logoColor=white" alt="MongoDB" />
 
 <br />
 
@@ -100,13 +101,19 @@ curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/in
 curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- tailwindcss
 ```
 
+**MongoDB server** (`mongod` and `mongos`; needs Ubuntu 24.04, Debian 13, Mint 22, Fedora 40 or newer, or Arch)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- mongodb
+```
+
 **Several at once**: put their names one after another at the end, for example `opencode` and `cline`:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- opencode cline
 ```
 
-**All of them except Tailwind CSS** (`bun`, `opencode`, `cline`, `agy` and `claude`): no name at all.
+**All of them except Tailwind CSS and MongoDB** (`bun`, `opencode`, `cline`, `agy` and `claude`): no name at all.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash
@@ -154,6 +161,7 @@ Only the first single-core Athlon 64s and early 64-bit Pentium 4s lack `cx16`.
 | **opencode** | 2.5.1 (and 1.19.6) | ⚡ rebuilt from source |
 | **Cline CLI** | 3.0.76 | ⚡ rebuilt from source |
 | **Tailwind CSS standalone CLI** | 4.3.5 | ⚡ rebuilt from source |
+| **MongoDB server** | 9.0.9 | ⚡ rebuilt from source |
 | **Claude Code** | newest at install time | 🐢 official binary, through QEMU if it crashes |
 | **Antigravity CLI** | newest at install time | 🐢 official binary, through QEMU if it crashes |
 
@@ -190,7 +198,7 @@ builds are run the same way and must crash, which proves the test works.
 
 | | |
 | --- | --- |
-| 🛠️ [Install: details and troubleshooting](docs/install.md) | older copies, updates, pointing Phoenix or Rails at the Tailwind build |
+| 🛠️ [Install: details and troubleshooting](docs/install.md) | older copies, updates, pointing Phoenix or Rails at the Tailwind build, MongoDB's requirements |
 | ⚙️ [How it works](docs/how-it-works.md) | why the official builds crash and what is changed |
 | 🧪 [How it is tested](docs/testing.md) | the emulated CPUs, the whole-system VM, what is still open |
 | 🔁 [Rebuilding for a new upstream release](docs/rebuilding.md) | for maintainers |
@@ -200,4 +208,5 @@ builds are run the same way and must crash, which proves the test works.
 
 The scripts, workflows and docs in this repo are [MIT](LICENSE). Each file in [`patches/`](patches) modifies an
 upstream project and is under that project's license (WebKit: BSD/LGPL, Bun: MIT, Cline: Apache-2.0), and so are
-the binaries the workflows build (opencode and Tailwind CSS: MIT).
+the binaries the workflows build (opencode and Tailwind CSS: MIT; MongoDB: the Server Side Public License, whose
+text is in the archive beside the programs).

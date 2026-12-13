@@ -5,6 +5,8 @@
 Run the workflows in order from the Actions tab with the new versions: `1. WebKit` (Bun version) →
 `2. Bun` (Bun version) → `3. Apps` (Bun, opencode, Cline and Tailwind CSS versions) → `6. Whole system`.
 
+- MongoDB is separate from that chain: run `8. MongoDB` with the new version, then `6. Whole system` with
+  `tests` = `mongodb`. If upstream moved one of the three places it patches, the patch step stops and says which.
 - `1. WebKit` is only needed when the Bun release pins a new WebKit commit (1.4.5 uses the same one as 1.4.4).
 - GitHub's "latest release" of opencode points at the 1.x line; look at the release list for the newest 2.x.
 - `3. Apps` never replaces a release that already exists (anything that pins its checksum would break). An input left empty

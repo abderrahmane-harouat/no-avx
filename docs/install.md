@@ -41,6 +41,17 @@ where programs are) or run the installer again.
 - Everything goes into `~/.local/bin` and `~/.local/share/legacy-cpu-agents`; nothing needs `sudo` except
   installing QEMU for `agy` and `claude`, and ripgrep for `claude`. On Arch, if pacman's package list is out of date, that runs a full `pacman -Syu`.
 
+## MongoDB
+
+`... | bash -s -- mongodb` installs the server programs, `mongod` and `mongos`, into `~/.local/bin`.
+
+- It needs glibc 2.39 or newer: Ubuntu 24.04, Mint 22, Debian 13, Fedora 40, Arch. The installer checks and stops
+  on an older system.
+- It uses the system's libcurl, OpenSSL 3 and libatomic. The installer installs the missing ones with
+  your package manager, which asks for `sudo`.
+- Start a server with `mkdir -p ~/mongodb-data && mongod --dbpath ~/mongodb-data`.
+- The shell, `mongosh`, is a separate program from MongoDB and is not part of this.
+
 ## Tailwind CSS: pointing other tools at this build
 
 Install it by naming it: `... | bash -s -- tailwindcss`. It becomes `~/.local/bin/tailwindcss`. Tools that download the official binary themselves can be pointed at it:

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs inside a VM whose CPU is an emulated Core 2 (workflow "6. Whole system"), after install.sh: uses bun,
-# opencode, cline, tailwindcss and claude the way a person would, including the separate programs they start. Any illegal instruction,
+# opencode, cline, tailwindcss, mongodb and claude the way a person would, including the separate programs they start. Any illegal instruction,
 # in any process, also lands in the kernel log, which the workflow checks afterwards.
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH" OPENCODE_DISABLE_AUTOUPDATE=1 CLINE_NO_AUTO_UPDATE=1
@@ -88,8 +88,15 @@ tailwind_tests() {
   step "tailwindcss: builds, plugins, --minify and --watch"
   check "tailwindcss builds a project" env LIMIT=900 bash "$(dirname "$0")/tailwind-test.sh" "$HOME/.local/bin/tailwindcss"
 }
-if [ "${ONLY:-}" = claude ] || [ "${ONLY:-}" = tailwindcss ]; then
-  if [ "$ONLY" = claude ]; then claude_tests; else tailwind_tests; fi
+# The MongoDB server: ci/mongodb-test.sh uses it through a driver, stops it and starts it again.
+mongodb_tests() {
+  step "mongodb: a server used through a driver, stopped and started again"
+  check "python3 with pymongo" bash -c 'python3 -c "import pymongo" 2>/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq python3-pymongo >/dev/null; }'
+  check "mongos --version" mongos --version
+  check "mongodb serves a database" env LIMIT=3600 bash "$(dirname "$0")/mongodb-test.sh" "$HOME/.local/bin/mongod"
+}
+if [ -n "${ONLY:-}" ]; then
+  case "$ONLY" in claude) claude_tests ;; tailwindcss) tailwind_tests ;; mongodb) mongodb_tests ;; *) echo "unknown ONLY=$ONLY"; failed=1 ;; esac
   echo
   [ $failed -eq 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
   exit $failed
@@ -171,6 +178,7 @@ mkdir -p "$work/proj" && cd "$work/proj" || exit 1
 check "cline TUI stays up and draws" tui 150 cline
 
 [ -x "$HOME/.local/bin/tailwindcss" ] && tailwind_tests
+[ -x "$HOME/.local/bin/mongod" ] && mongodb_tests
 [ -x "$HOME/.local/bin/claude" ] && claude_tests
 
 echo

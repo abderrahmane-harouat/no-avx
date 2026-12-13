@@ -4,7 +4,7 @@ name: 5. Installer
 # that each command starts. Run it after publishing new builds too.
 on:
   push:
-    paths: [install.sh, ci/tailwind-test.sh, .github/workflows/installer.yml]
+    paths: [install.sh, ci/tailwind-test.sh, ci/mongodb-test.sh, .github/workflows/installer.yml]
   workflow_dispatch:
 
 permissions:
@@ -69,3 +69,20 @@ jobs:
           TERM=xterm script -qefc "bash install.sh tailwindcss" /dev/null
           [ ! -e "$LEGACY_BIN_DIR/opencode" ]
           bash ci/tailwind-test.sh "$LEGACY_BIN_DIR/tailwindcss"
+
+      # MongoDB too is installed only when named. Then use the server through a driver.
+      - name: MongoDB (installed only when named), without and with a terminal
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export LEGACY_BIN_DIR="$RUNNER_TEMP/bin5" LEGACY_SHARE_DIR="$RUNNER_TEMP/share5" HOME="$RUNNER_TEMP/home5"
+          export LANG=C.UTF-8
+          mkdir -p "$HOME"
+          bash install.sh mongod | tee "$RUNNER_TEMP/mongodb.log"
+          grep -q "mongod works: db version v[0-9]" "$RUNNER_TEMP/mongodb.log"
+          TERM=xterm script -qefc "bash install.sh mongodb" /dev/null
+          "$LEGACY_BIN_DIR/mongos" --version
+          [ -f "$LEGACY_SHARE_DIR/mongodb/LICENSE-Community.txt" ]
+          sudo apt-get update -qq && sudo apt-get install -y -qq python3-pymongo >/dev/null
+          bash ci/mongodb-test.sh "$LEGACY_BIN_DIR/mongod"

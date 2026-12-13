@@ -1,0 +1,218 @@
+name: 8. MongoDB for legacy CPUs
+
+# Builds the MongoDB server (mongod, mongos) from source for CPUs without AVX. The official builds are compiled
+# with -march=sandybridge and die at start with an illegal instruction on anything older.
+#
+# What is changed (ci/mongodb-patch.sh): the compiler target becomes x86-64 + CMPXCHG16B + LAHF/SAHF, the
+# JavaScript engine loses its -mavx2, and Snappy stops assuming SSSE3 and SSE4.2. The build uses the system
+# compiler (MongoDB's own --config=native_toolchain) and not the toolchain MongoDB downloads: that one links its
+# own libstdc++ and libgcc into the server, and those were compiled with AVX.
+#
+# A full build takes about as long as a job may run (6 hours). So the compiler's results are kept in a cache after
+# every attempt, and a build that runs out of time starts the workflow again, which carries on from the cache.
+on:
+  workflow_dispatch:
+    inputs:
+      mongodb_version:
+        description: "MongoDB release (mongodb/mongo tag r<version>)"
+        required: true
+        default: "9.0.9"
+      attempt:
+        description: "Attempt number (set by the runs that continue a build)"
+        default: "1"
+
+permissions:
+  contents: write   # publish the release
+  actions: write    # continue in a new run, delete superseded caches
+
+concurrency:
+  group: mongodb-${{ inputs.mongodb_version || '9.0.9' }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.mongodb_version || '9.0.9' }}
+  # Minutes the compiler gets in one attempt; the rest of the 6 hours is for setup, saving the cache and the tests.
+  BUILD_MINUTES: "285"
+  MAX_ATTEMPTS: "5"
+
+jobs:
+  mongodb:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: legacy
+      - name: Stop if this version is already published
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "mongodb-v$VERSION-legacy" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -q 'legacy.tar.gz$'; then
+            echo "::warning::mongodb-v$VERSION-legacy is already published and was left as it is: its checksum may be pinned elsewhere. Delete the release first to replace it."
+            echo "yes=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Free disk space, install the compiler and the test tools
+        if: steps.published.outputs.yes != '1'
+        run: |
+          set -euo pipefail
+          bash legacy/ci/free-disk.sh
+          sudo apt-get update
+          # clang 19 with GCC 14's libstdc++: the pair MongoDB itself builds with.
+          sudo apt-get install -y clang-19 lld-19 libstdc++-14-dev libcurl4-openssl-dev libssl-dev liblzma-dev \
+            python3-venv python3-pymongo qemu-user binutils
+          clang-19 --version | head -1
+          clang++-19 -v -E -x c++ /dev/null 2>&1 | grep -E 'Selected GCC|c\+\+/1[0-9]' | head -3
+
+      # The test must pass before it is used as a judge: run it on the official build, on this machine's own CPU.
+      - name: The official build, and the test itself on this machine's CPU
+        if: steps.published.outputs.yes != '1'
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://fastdl.mongodb.org/linux/mongodb-linux-x86_64-ubuntu2404-$VERSION.tgz" | tar -xz -C "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP/mongodb-linux-x86_64-ubuntu2404-$VERSION" "$RUNNER_TEMP/official"
+          bash legacy/ci/mongodb-test.sh "$RUNNER_TEMP/official/bin/mongod"
+      - name: Control — the official build must die with an illegal instruction on the old CPUs
+        if: steps.published.outputs.yes != '1'
+        run: bash legacy/ci/old-cpus.sh --expect-sigill "$RUNNER_TEMP/official/bin/mongod" --version
+
+      - uses: actions/checkout@v4
+        if: steps.published.outputs.yes != '1'
+        with:
+          repository: mongodb/mongo
+          ref: r${{ env.VERSION }}
+          path: mongo
+      - name: Lower the CPU floor (ci/mongodb-patch.sh)
+        if: steps.published.outputs.yes != '1'
+        run: |
+          set -euo pipefail
+          bash legacy/ci/mongodb-patch.sh mongo
+          # The build reads its version from the tag.
+          git -C mongo tag "r$VERSION" 2>/dev/null || true
+          git -C mongo describe --tags --abbrev=0
+
+      - name: Restore the compiler cache
+        if: steps.published.outputs.yes != '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/bazel-disk-cache
+          key: mongodb-${{ env.VERSION }}-${{ hashFiles('legacy/ci/mongodb-patch.sh') }}-${{ github.run_id }}
+          restore-keys: |
+            mongodb-${{ env.VERSION }}-${{ hashFiles('legacy/ci/mongodb-patch.sh') }}-
+            mongodb-${{ env.VERSION }}-
+
+      - name: Build mongod and mongos (Bazel)
+        if: steps.published.outputs.yes != '1'
+        id: build
+        working-directory: mongo
+        env:
+          CC: clang-19
+          CXX: clang++-19
+        run: |
+          set -uo pipefail
+          mkdir -p "$HOME/bazel-disk-cache"
+          du -sh "$HOME/bazel-disk-cache"
+          python3 buildscripts/install_bazel.py
+          export PATH="$HOME/.local/bin:$PATH"
+          # SIGINT lets Bazel stop cleanly when the time is up: what it finished is in the cache.
+          timeout -s INT -k 300 "${BUILD_MINUTES}m" bazel build \
+            --config=opt --config=native_toolchain --compiler_type=clang \
+            --build_enterprise=False \
+            --//bazel/config:debug_symbols=False --fission=no \
+            --disable_warnings_as_errors=True \
+            --define=MONGO_VERSION="$VERSION" \
+            --linkopt=-static-libstdc++ --linkopt=-static-libgcc \
+            --disk_cache="$HOME/bazel-disk-cache" \
+            --keep_going \
+            install-mongod install-mongos
+          rc=$?
+          case $rc in 0) status=done ;; 124 | 137 | 8) status=timeout ;; *) status=failed ;; esac
+          echo "bazel exit $rc: $status"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          du -sh "$HOME/bazel-disk-cache"; df -h / | tail -1
+
+      - name: Save the compiler cache
+        if: always() && steps.build.outputs.status != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ~/bazel-disk-cache
+          key: mongodb-${{ env.VERSION }}-${{ hashFiles('legacy/ci/mongodb-patch.sh') }}-${{ github.run_id }}
+      - name: Delete the caches this one replaces
+        if: always() && steps.build.outputs.status != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list -R "$GITHUB_REPOSITORY" --key "mongodb-$VERSION-" --limit 100 --json id,key \
+            --jq ".[] | select(.key | endswith(\"-$GITHUB_RUN_ID\") | not) | .id" |
+            while read -r id; do gh cache delete "$id" -R "$GITHUB_REPOSITORY" || true; done
+
+      - name: Out of time — continue in a new run
+        if: steps.build.outputs.status == 'timeout'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTEMPT: ${{ inputs.attempt || '1' }}
+        run: |
+          next=$((ATTEMPT + 1))
+          if [ "$next" -gt "$MAX_ATTEMPTS" ]; then
+            echo "::error::still not built after $ATTEMPT attempts; the cache is saved, start the workflow again to carry on"; exit 1
+          fi
+          echo "::notice::the build ran out of time; attempt $next carries on from the cache"
+          gh workflow run mongodb.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f mongodb_version="$VERSION" -f attempt="$next"
+      - name: The build failed
+        if: steps.build.outputs.status == 'failed'
+        run: echo "::error::Bazel failed (see the build step)"; exit 1
+
+      - name: Collect the programs
+        if: steps.build.outputs.status == 'done'
+        run: |
+          set -euo pipefail
+          mkdir -p out/bin
+          for b in mongod mongos; do
+            install -m 0755 "mongo/bazel-bin/install/bin/$b" "out/bin/$b"   # Bazel's outputs are read-only
+            strip --strip-debug "out/bin/$b"
+            ls -la "out/bin/$b"; ldd "out/bin/$b"
+          done
+          cp mongo/distsrc/LICENSE-Community.txt mongo/distsrc/MPL-2 mongo/distsrc/THIRD-PARTY-NOTICES mongo/distsrc/README out/
+      - uses: actions/upload-artifact@v4
+        if: steps.build.outputs.status == 'done'
+        with:
+          name: mongodb-${{ env.VERSION }}-legacy
+          path: out
+          retention-days: 7
+      - name: Instruction census
+        if: steps.build.outputs.status == 'done'
+        run: for b in mongod mongos; do echo "== $b"; bash legacy/ci/isascan.sh "out/bin/$b"; done
+      - name: MongoDB on this machine's own CPU
+        if: steps.build.outputs.status == 'done'
+        run: bash legacy/ci/mongodb-test.sh out/bin/mongod
+      - name: MongoDB on Core 2 / Athlon 64 / SSE2 floor
+        if: steps.build.outputs.status == 'done'
+        timeout-minutes: 120
+        run: |
+          set -euo pipefail
+          bash legacy/ci/old-cpus.sh "$PWD/out/bin/mongod" --version
+          bash legacy/ci/old-cpus.sh "$PWD/out/bin/mongos" --version
+          floor="qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-popcnt,-abm,-sse4a,-monitor,+cx16,+lahf-lm"
+          for cpu in Conroe Opteron_G2 "$floor"; do
+            echo "::group::[$cpu]"
+            LIMIT=1800 bash legacy/ci/mongodb-test.sh out/bin/mongod qemu-x86_64 -cpu "$cpu"
+            echo "::endgroup::"
+          done
+      - name: Package
+        if: steps.build.outputs.status == 'done'
+        run: |
+          set -euo pipefail
+          mv out "mongodb-linux-x64-legacy"
+          tar -czf "$RUNNER_TEMP/mongodb-linux-x64-legacy.tar.gz" mongodb-linux-x64-legacy
+          (cd "$RUNNER_TEMP" && sha256sum mongodb-linux-x64-legacy.tar.gz > mongodb-SHA256SUMS && cat mongodb-SHA256SUMS && ls -la mongodb-linux-x64-legacy.tar.gz)
+      - name: Publish the release
+        if: steps.build.outputs.status == 'done'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="mongodb-v$VERSION-legacy"
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "MongoDB $VERSION for legacy x86-64 CPUs" \
+              --notes "MongoDB Community Server $VERSION (mongodb/mongo@r$VERSION): \`mongod\` and \`mongos\` compiled for x86-64 without AVX, SSE4 or SSSE3, so they run on Core 2 / Pentium Dual-Core / Athlon 64 class CPUs. Changes to the source are in \`ci/mongodb-patch.sh\`. Tested under QEMU (Conroe, Opteron_G2, SSE2 floor) with \`ci/mongodb-test.sh\`. Linux x64 with glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, Arch); needs the system's libcurl, OpenSSL 3 and liblzma. Licensed under the Server Side Public License (LICENSE-Community.txt in the archive)."
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/mongodb-linux-x64-legacy.tar.gz" "$RUNNER_TEMP/mongodb-SHA256SUMS"

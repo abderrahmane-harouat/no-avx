@@ -21,6 +21,7 @@ Rebuilds the whole stack from upstream sources with one change of CPU floor — 
 | `2. Bun` | `bun` 1.4.x | oven-sh/bun + [`patches/bun`](../patches/bun): the CPU floor (C/C++, Rust `target-cpu`/features), libspng's SSE4.1 filter level, the WebKit download URL, and bun's own static ISA verifier lowered to SSE2 |
 | `3. Apps` | `opencode` (1.x and 2.x), `cline` | their own release build scripts, run by the legacy bun so `--compile` embeds it; opencode 2.x (`packages/cli`) is built as upstream's release workflow does, models catalog first; Cline gets [one patch](../patches/cline) that disables auto-update to the official AVX build, and the build step makes `node-machine-id` read `/proc/sys/kernel/hostname` instead of running `hostname`, which Arch lacks. Cline's build refuses to run when its bundled license notices are for another Bun version, so its own `update-bun-runtime.ts` rewrites them first |
 | `3. Apps` | `tailwindcss` (the standalone CLI) | built as upstream's release workflow does (pnpm, turbo, then `packages/@tailwindcss-standalone/scripts/build.ts`), with that script run by the legacy bun and cut down to the Linux x64 target. Its class scanner (Oxide, Rust) is compiled from source; Lightning CSS and the file watcher are the prebuilt npm packages. No source patch |
+| `8. MongoDB` | `mongod`, `mongos` | mongodb/mongo with [`ci/mongodb-patch.sh`](../ci/mongodb-patch.sh): see [MongoDB](#mongodb) |
 | `5. Installer` | — | runs `install.sh` for real on every change to it and starts each tool |
 | `6. Whole system` | — | a whole Linux VM on an emulated Core 2: see [How it is tested](testing.md#the-whole-system-test) |
 | `7. Claude Code` | — | Claude Code is closed source, built on Anthropic's own Bun, so it cannot be rebuilt on the legacy one. The official binary runs from Nehalem (2008, SSE4.2) on and dies on a Core 2 at an SSE4.1 `ptest`. The installer runs it through `qemu-x86_64 -cpu max` when it detects that: see [Claude Code](#claude-code) |
@@ -44,6 +45,31 @@ opencode 2.x embeds prebuilt native parts besides Bun: OpenTUI, `opencode-pty` (
 file watcher, Iroh and the `fff` file finder. They are **not rebuilt here**. The 2.x job counts the instructions above
 the floor in each (`ci/isascan.sh`); several contain AVX and SSE4.1 code. In every run so far they chose a path the old
 CPU supports: no illegal instruction was ever raised. `opencode-pty` is also started on its own on the emulated CPUs.
+
+## MongoDB
+
+MongoDB is not a Bun program: it is C++, built with Bazel, and since 5.0 the official builds are compiled with
+`-march=sandybridge`, so `mongod` dies at start on any CPU without AVX. Workflow `8. MongoDB` builds `mongod`
+and `mongos` from the release's source with [`ci/mongodb-patch.sh`](../ci/mongodb-patch.sh), which changes three
+things and fails if upstream moved any of them:
+
+- the compiler target, from `-march=sandybridge` to this repo's floor (`-march=x86-64 -mcx16 -msahf`);
+- the JavaScript engine (mozjs) was compiled with `-mavx2` as a whole, for one file of AVX2 string searches it
+  chooses at run time: the flag is gone and that file's own "no AVX2 in this binary" branch is used;
+- Snappy's hand-written settings said SSSE3 and SSE4.2 exist: now they say they don't.
+
+It is built with the system's clang 19 and GCC 14 libstdc++ (MongoDB's own `--config=native_toolchain`), not with
+the toolchain MongoDB downloads: that one links its own libstdc++ and libgcc into the server, and they were
+compiled with AVX (7,500 and 3,500 AVX instructions), whatever `-march` says. That is why the result needs
+glibc 2.39 or newer.
+
+`mongod` still contains about 3,000 AVX/AVX2 and 460 AVX-512 instructions. Every one is in a function that is
+chosen at run time after a CPU check: CRoaring's `_avx2_*` and `_avx512_*` bitmap routines, the Rust `memchr`,
+`sha2` and `rand_chacha` crates of the WebAssembly runtime that hosts the JavaScript engine, and WiredTiger's
+hardware checksum. None is in ordinary code.
+
+The build takes about 4 hours 20 minutes, close to the longest a GitHub job may run, so the compiler's results
+are cached after every attempt and a build that runs out of time continues in a new run.
 
 ## Claude Code
 

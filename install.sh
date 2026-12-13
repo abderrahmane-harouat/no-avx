@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Install opencode, Cline CLI, Bun and the Tailwind CSS standalone CLI built for old x86-64 CPUs (Core 2, Pentium
-# Dual-Core, Celeron, Athlon 64 X2, Phenom II, ...), and make Claude Code and the Antigravity CLI usable on them.
+# Install opencode, Cline CLI, Bun, the Tailwind CSS standalone CLI and the MongoDB server built for old x86-64
+# CPUs (Core 2, Pentium Dual-Core, Celeron, Athlon 64 X2, Phenom II, ...), and make Claude Code and the
+# Antigravity CLI usable on them.
 #
 #   curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash
 #   curl -fsSL .../install.sh | bash -s -- opencode cline      # only some of: bun opencode cline agy claude
 #   curl -fsSL .../install.sh | bash -s -- tailwindcss         # Tailwind CSS: installed only when named
+#   curl -fsSL .../install.sh | bash -s -- mongodb             # MongoDB (mongod, mongos): only when named
 #
 # Installs into ~/.local/bin (override with LEGACY_BIN_DIR). Any x86_64 Linux with glibc 2.17+: Debian/Ubuntu/Mint,
 # Arch, Fedora and openSUSE get QEMU (for agy and claude) from their package manager when it is needed.
@@ -72,19 +74,20 @@ asset_mb() {
     want && /"size":/ { gsub(/[^0-9]/, ""); printf " (%.0f MB)", $0 / 1048576; exit }' "$1" 2>/dev/null || true
 }
 
-# Install packages with whichever package manager this distro has. <pacman name> <apt name> <dnf name> <zypper name>
+# Install packages with whichever package manager this distro has. <pacman names> <apt names> <dnf names>
+# <zypper names>: each one argument, the names in it separated by spaces.
 pkg_install() {
   if command -v pacman >/dev/null; then
     # A stale package database names versions the mirrors have already deleted (404s). pacman still
     # succeeds if one mirror has the file, so hide that noise; if none has it, sync and upgrade
     # (Arch doesn't support -Sy without -u: a partial upgrade can break the system).
-    sudo pacman -S --needed --noconfirm "$1" 2>/dev/null || {
+    sudo pacman -S --needed --noconfirm $1 2>/dev/null || {
       info "pacman's package database is out of date; running a full system upgrade (pacman -Syu) to get $1"
-      sudo pacman -Syu --needed --noconfirm "$1"
+      sudo pacman -Syu --needed --noconfirm $1
     }
-  elif command -v apt-get >/dev/null; then sudo apt-get update && sudo apt-get install -y "$2"
-  elif command -v dnf >/dev/null; then sudo dnf install -y "$3"
-  elif command -v zypper >/dev/null; then sudo zypper --non-interactive install "$4"
+  elif command -v apt-get >/dev/null; then sudo apt-get update && sudo apt-get install -y $2
+  elif command -v dnf >/dev/null; then sudo dnf install -y $3
+  elif command -v zypper >/dev/null; then sudo zypper --non-interactive install $4
   else return 1
   fi
 }
@@ -103,8 +106,9 @@ for i in "${!tools[@]}"; do
     antigravity) tools[i]=agy ;;
     claude-code) tools[i]=claude ;;
     tailwind) tools[i]=tailwindcss ;;
-    bun | opencode | cline | agy | claude | tailwindcss) ;;
-    *) die "unknown tool '${tools[$i]}' (choose from: bun opencode cline agy claude tailwindcss)" ;;
+    mongo | mongod) tools[i]=mongodb ;;
+    bun | opencode | cline | agy | claude | tailwindcss | mongodb) ;;
+    *) die "unknown tool '${tools[$i]}' (choose from: bun opencode cline agy claude tailwindcss mongodb)" ;;
   esac
 done
 say "Installing old-CPU builds of: ${tools[*]}"
@@ -202,6 +206,39 @@ install_tailwindcss() {
   ok "installed $(short "$BIN/tailwindcss")"
   # It has no --version; the first line of its help is "≈ tailwindcss v4.3.5" (coloured, unless NO_COLOR is set).
   started tailwindcss env NO_COLOR=1 "$BIN/tailwindcss" --help
+}
+
+# The MongoDB server: mongod and mongos, with MongoDB's license files beside them. They use the system's C library
+# (glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40, Arch), libcurl, OpenSSL 3 and liblzma.
+download_mongodb() {
+  local tag glibc; tag=$(latest_tag mongodb-v) || true
+  [ -n "$tag" ] || die "no legacy mongodb release found in $REPO"
+  step "mongodb  ${D}$tag$N"
+  glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')
+  case "$glibc" in
+    "") die "MongoDB needs the GNU C library (glibc) 2.39 or newer; this system uses another C library" ;;
+    2.[0-9] | 2.[0-2][0-9] | 2.3[0-8]) die "MongoDB needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, Arch); this system has $glibc" ;;
+  esac
+  fetch "$tag" mongodb-linux-x64-legacy.tar.gz mongodb-SHA256SUMS
+}
+install_mongodb() {
+  local dir=$SHARE/mongodb lost
+  rm -rf "$dir" && mkdir -p "$dir"
+  spin "unpacking" tar -xzf "$tmp/mongodb-linux-x64-legacy.tar.gz" -C "$dir" --strip-components=1 || fail "could not unpack mongodb"
+  rm -f "$tmp/mongodb-linux-x64-legacy.tar.gz"
+  ln -sf "$dir/bin/mongod" "$BIN/mongod"
+  ln -sf "$dir/bin/mongos" "$BIN/mongos"
+  ok "installed $(short "$BIN/mongod") and mongos"
+  lost=$(ldd "$dir/bin/mongod" 2>/dev/null | awk '/not found/ {print $1}' | tr '\n' ' ')
+  if [ -n "$lost" ]; then
+    info "mongod needs system libraries that are missing: $lost"
+    info "installing them with your package manager (sudo may ask for your password)"
+    pkg_install "curl openssl xz gcc-libs" "libcurl4 libssl3 liblzma5 libatomic1" "libcurl openssl-libs xz-libs libatomic" "libcurl4 libopenssl3 liblzma5 libatomic1" ||
+      warn "could not install them; install libcurl, OpenSSL 3, liblzma and libatomic with your package manager"
+  fi
+  started mongod "$BIN/mongod" --version
+  info "start a server with:  mkdir -p ~/mongodb-data && mongod --dbpath ~/mongodb-data"
+  info "the shell (mongosh) is a separate download from MongoDB"
 }
 
 # Closed-source tools (Antigravity CLI, Claude Code) cannot be rebuilt. If the official binary runs here, it is used
@@ -329,7 +366,7 @@ feed_tags() {
   curl -fsSL --retry 3 "https://github.com/$1/releases.atom" | grep -o '/releases/tag/[^"]*' |
     sed 's|.*/|"tag_name": "|; s|$|"|' > "$2" && [ -s "$2" ]
 }
-case " ${tools[*]} " in *" bun "*|*" opencode "*|*" cline "*|*" tailwindcss "*)
+case " ${tools[*]} " in *" bun "*|*" opencode "*|*" cline "*|*" tailwindcss "*|*" mongodb "*)
   spin "looking up the newest builds" curl -fsSL --retry 3 ${auth[@]+"${auth[@]}"} -o "$tmp/releases.json" \
     "https://api.github.com/repos/$REPO/releases?per_page=100" ||
     spin "looking up the newest builds another way" feed_tags "$REPO" "$tmp/releases.json" ||
@@ -395,6 +432,6 @@ echo
 say "${G}Done$N in $((took / 60))m $((took % 60))s. Installed in $(short "$BIN"):"
 for line in "${installed[@]}"; do ok "$line"; done
 echo
-say "Next: open a ${B}NEW$N terminal, then run one of: ${tools[*]}"
+say "Next: open a ${B}NEW$N terminal, then run one of: ${tools[*]/mongodb/mongod}"
 info "(to keep using this terminal instead:  hash -r; export PATH=\"$BIN:\$PATH\")"
-info "Check which copy runs with:  which -a ${tools[*]}"
+info "Check which copy runs with:  which -a ${tools[*]/mongodb/mongod}"

@@ -18,6 +18,13 @@ hardware does. A control run of the official binary on the same model must SIGIL
 - Tailwind CSS: `ci/tailwind-test.sh` builds a project that uses the bundled typography and forms plugins and a
   JS config, again with `--minify` (Lightning CSS), and in `--watch` mode, where a new class in a new file must
   reach the stylesheet. The official `tailwindcss-linux-x64` is the control: it must die on the same models.
+- MongoDB: [`ci/mongodb-test.sh`](../ci/mongodb-test.sh) uses the server through a driver as a one-member replica
+  set: text, geo and compound indexes, Decimal128 sums, regular expressions, `$lookup`, server-side JavaScript
+  (`$where`, `$function`), collections compressed with snappy, zstd and zlib, a transaction, a change stream, a
+  new user (password hashing) and a full validation; then it stops the server and starts it again on the same
+  files. The workflow first runs that test on the official build on the runner's own CPU (the test must pass
+  before it judges anything), checks that the official build dies on the emulated CPUs, and then runs it on this
+  build on Conroe, Opteron_G2 and the SSE2 floor.
 
 ## The whole-system test
 

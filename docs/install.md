@@ -1,0 +1,48 @@
+# Install: details and troubleshooting
+
+[← Back to the README](../README.md)
+
+## Already had opencode or Cline installed?
+
+If you installed the official opencode or Cline before, those copies are still on the PC. They are the ones that
+crash with `Illegal instruction (core dumped)`, and they can **shadow** (hide) the new builds: typing `opencode`
+runs whichever copy your PATH finds first.
+
+The installer handles this for you:
+
+- it adds a line at the **end** of `~/.bashrc` (and `~/.zshrc` and fish's `config.fish` if you use them) that
+  puts `~/.local/bin` first;
+- it lists every older copy it finds, each with the exact command that removes it.
+
+Removing the old copies is optional once the new ones come first, but it avoids confusion. The usual places are:
+
+| Old copy came from | Where it lives | Remove with |
+| --- | --- | --- |
+| npm (`npm i -g opencode-ai` / `npm i -g cline`) | npm's global folder | `npm uninstall -g opencode-ai cline` |
+| opencode's own installer (`curl https://opencode.ai/install`) | `~/.opencode/bin` | `rm -rf ~/.opencode`, then delete its `PATH` line in `~/.bashrc` |
+| Bun (`bun add -g ...`) | `~/.bun/bin` | `bun remove -g opencode-ai cline` |
+
+If `which -a` still shows the old copy first in a new terminal, run `hash -r` (it clears the shell's memory of
+where programs are) or run the installer again.
+
+## Good to know
+
+- **Don't run `opencode upgrade`.** It would replace this build with the official one, which crashes on old CPUs.
+  Cline's auto-update is already turned off in this build.
+- To update later, just run the installer again: it always fetches the newest builds from this repo.
+- If the installer says it could not list the releases, GitHub is limiting anonymous requests from your address
+  (common on shared connections). Wait a few minutes, or set `GITHUB_TOKEN` to a GitHub token first.
+- On a slow PC, if `opencode` exits with `ECONNREFUSED` or `cline hub start` times out, run it again: the background
+  part was still starting.
+- **Antigravity (`agy`) and Claude Code (`claude`)** are closed source, so they can't be rebuilt. If one crashes
+  on your CPU, the installer runs the official binary through QEMU, which provides the missing instructions in
+  software. That is slower than native: expect a pause when it starts. `agy` keeps working after Antigravity
+  updates itself; Claude Code's background updates are off, so run the installer again to update it.
+- Everything goes into `~/.local/bin` and `~/.local/share/legacy-cpu-agents`; nothing needs `sudo` except
+  installing QEMU for `agy` and `claude`, and ripgrep for `claude`. On Arch, if pacman's package list is out of date, that runs a full `pacman -Syu`.
+
+## Tailwind CSS: pointing other tools at this build
+
+Install it by naming it: `... | bash -s -- tailwindcss`. It becomes `~/.local/bin/tailwindcss`. Tools that download the official binary themselves can be pointed at it:
+Phoenix's `tailwind` package with `config :tailwind, path: Path.expand("~/.local/bin/tailwindcss")`,
+`tailwindcss-rails` with `TAILWINDCSS_INSTALL_DIR=~/.local/bin`.

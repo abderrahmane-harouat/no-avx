@@ -204,7 +204,9 @@ a whole Linux VM emulating a Core 2, where one illegal instruction from any proc
 builds are run the same way and must crash, which proves the test works.
 
 > [!NOTE]
-> It has not been run on a real old PC since the last update. If you try it on one, please
+> ✅ **Also tested on a real old PC, not only on emulators**: a physical Pentium Dual-Core E5700
+> (no SSE4.1/SSE4.2/POPCNT/AVX) ran every tool above in December 2026 — details in
+> [On a real old PC](docs/testing.md#on-a-real-old-pc-physical-hardware). If you try it on yours, please
 > [open an issue](https://github.com/abderrahmane-harouat/no-avx/issues) with your CPU model and distribution,
 > whether it worked or not.
 
@@ -214,7 +216,7 @@ builds are run the same way and must crash, which proves the test works.
 | --- | --- |
 | 🛠️ [Install: details and troubleshooting](docs/install.md) | older copies, updates, pointing Phoenix or Rails at the Tailwind build, MongoDB's requirements |
 | ⚙️ [How it works](docs/how-it-works.md) | why the official builds crash and what is changed |
-| 🧪 [How it is tested](docs/testing.md) | the emulated CPUs, the whole-system VM, what is still open |
+| 🧪 [How it is tested](docs/testing.md) | the emulated CPUs, the whole-system VM, the real-hardware test, what is still open |
 | 🔁 [Rebuilding for a new upstream release](docs/rebuilding.md) | for maintainers |
 | 📝 [Changes](CHANGELOG.md) | what changed and when |
 

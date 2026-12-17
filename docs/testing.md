@@ -76,9 +76,38 @@ and Cline 3.0.76 on the emulated Core 2:
 
 Emulation proves which instructions run. It does not reproduce the timing of a real old PC: that is the final test.
 
+## On a real old PC (physical hardware)
+
+Every tool has also been run on a **real machine, not an emulator** — a physical
+**Pentium Dual-Core E5700 @ 3.00 GHz** (2 cores, 3.8 GB RAM) with SSSE3 and `cx16`, but **no
+SSE4.1, SSE4.2, POPCNT, AVX, AVX2 or BMI2**, running Ulmaria (an Arch-based rolling x86_64 Linux,
+kernel 6.18.67-1-lts, glibc 2.44). QEMU appears below only where the installer itself uses it to run a
+closed-source official binary; the CPU underneath is the physical E5700.
+
+| Tool | How it ran | Tested on the real E5700 |
+| --- | --- | --- |
+| **Bun** 1.4.5 (and 1.4.4) | rebuilt, natively | 2026-12-13: `--version`, `ci/bun-smoke.ts` 13/13 offline plus an HTTPS-fetch test, `jit-smoke.js` through the JIT tiers, `bun build --compile`, 20 consecutive starts per build — ✅ |
+| **opencode** 2.5.1 (and 2.4.2, 1.19.6, 1.19.4) | rebuilt, natively | 2026-12-13: `--help`, `models`, `debug` commands, `serve` HTTP API, background service, and the full TUI in both modes — ✅ |
+| **Cline CLI** 3.0.76 (and 3.0.73) | rebuilt, natively | 2026-12-13: `--help`, `hub start/status/stop`, full TUI — ✅ |
+| **Tailwind CSS** 4.3.5 | rebuilt, natively | 2026-12-13: a real project compile including `--minify` — ✅ |
+| **Claude Code** 2.1.346 | official binary through the installer's QEMU wrapper | 2026-12-13: `--version`, `--help`, `mcp list`; `--version` re-checked 2026-12-17 — ✅ |
+| **Antigravity CLI** 1.5.30 | official binary through the installer's QEMU wrapper | 2026-12-13 in an isolated installer run: `--version` — ✅ (the installed 1.5.29 re-checked 2026-12-17 — ✅) |
+| **MongoDB** 9.0.9 (`mongod` and `mongos`) | rebuilt, natively | 2026-12-17: `install.sh` end to end, `--version`, a real server started with `mongod --dbpath`, then ping, insert and find through a driver and a clean shutdown — ✅ |
+| **Codex CLI** 0.178.0 | official package, natively (no QEMU) | 2026-12-17: `install.sh` end to end, `--version`, `--help`, and `codex exec` reaching its login check (the OpenSSL-initialising path), plus `login status` — ✅ |
+
+The 2026-12-13 runs also installed each tool with `install.sh` into isolated directories and verified
+the installed copies start, and installed Claude Code into `~/.local/bin` for real. The installed
+Bun 1.4.5, opencode 2.5.1 and Cline 3.0.76 were re-checked with `--version` on 2026-12-17.
+
+As a control on the same physical machine (2026-12-13), the **official** Bun 1.4.5 and Tailwind CSS
+4.3.5 binaries die natively with `Illegal instruction` (SIGILL, exit 132) — which proves the runs
+above are on a CPU that really lacks the newer instructions, and that the tests would catch a
+wrongly-built binary.
+
 ## Still open
 
-- Not yet run on a real old PC since this update; the start-up time limits above are unproven there.
+- The strict start-up time limits used under emulation are not re-measured against real hardware yet;
+  the real-PC runs above are functional tests (start-up included), not timings.
 - Bun's own JIT stress fixtures (`scripts/verify-baseline.ts --jit-stress`) are not run under the emulator yet.
 - A second, independent check with Intel SDE's chip-check mode (`-mrm`) is not set up.
 - opencode 2.x's prebuilt native parts are trusted to dispatch at run time; they are tested, not rebuilt.

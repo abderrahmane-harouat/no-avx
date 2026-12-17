@@ -2,6 +2,11 @@
 
 ## 2026-12-17
 
+- Tested on a **real old PC**, not only on emulators: a physical Pentium Dual-Core E5700 (no
+  SSE4.1/SSE4.2/POPCNT/AVX) ran Bun, opencode, Cline CLI, Tailwind CSS, Claude Code and Antigravity
+  CLI on 2026-12-13, and MongoDB 9.0.9 and Codex CLI 0.178.0 were installed with `install.sh` and run
+  end to end on the same machine on 2026-12-17. The official Bun and Tailwind builds die with
+  `Illegal instruction` on it as a control. Details in [docs/testing.md](docs/testing.md#on-a-real-old-pc-physical-hardware).
 - New: **OpenAI Codex CLI**, installed with `install.sh codex` (and by default), tested by workflow
   `9. Codex`, by `5. Installer` and inside the emulated Core 2 VM (`6. Whole system`, `tests` = `codex`).
   Codex is open source but is not rebuilt here: upstream fixed the AVX-in-OpenSSL regression of 0.176/0.177 in

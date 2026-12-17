@@ -38,11 +38,11 @@ jobs:
           echo "CODEX_TAG=$v" >> "$GITHUB_ENV"
           echo "Using Codex release $v"
           base="https://github.com/openai/codex/releases/download/$v"
-          curl -fsSL -o "$RUNNER_TEMP/codex-package.tar.gz" "$base/codex-package-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/codex-package-x86_64-unknown-linux-musl.tar.gz" "$base/codex-package-x86_64-unknown-linux-musl.tar.gz"
           curl -fsSL -o "$RUNNER_TEMP/codex-package_SHA256SUMS" "$base/codex-package_SHA256SUMS"
           (cd "$RUNNER_TEMP" && grep ' codex-package-x86_64-unknown-linux-musl.tar.gz$' codex-package_SHA256SUMS | sha256sum -c -)
           mkdir -p "$RUNNER_TEMP/codex"
-          tar -xzf "$RUNNER_TEMP/codex-package.tar.gz" -C "$RUNNER_TEMP/codex"
+          tar -xzf "$RUNNER_TEMP/codex-package-x86_64-unknown-linux-musl.tar.gz" -C "$RUNNER_TEMP/codex"
           chmod 0755 "$RUNNER_TEMP/codex/bin/"* "$RUNNER_TEMP/codex/codex-path/rg" \
             "$RUNNER_TEMP/codex/codex-resources/bwrap" "$RUNNER_TEMP/codex/codex-resources/voice/bin/codex-voice-host"
           ls -la "$RUNNER_TEMP/codex" "$RUNNER_TEMP/codex/bin" "$RUNNER_TEMP/codex/codex-path" "$RUNNER_TEMP/codex/codex-resources"

@@ -25,7 +25,7 @@ on:
         description: "With stress: settings for that run, e.g. STRESS_APPS='opencode cline' STRESS_FTL=1 BUN_JSC_usePollingTraps=1"
         default: ""
       tests:
-        description: "all = bun, opencode, cline, tailwindcss, mongodb, then claude; claude = only Claude Code (through QEMU inside the VM); tailwindcss or mongodb = only that one"
+        description: "all = bun, opencode, cline, tailwindcss, mongodb, then claude and codex; claude = only Claude Code (through QEMU inside the VM); codex = only Codex CLI; tailwindcss or mongodb = only that one"
         default: "all"
 
 permissions:
@@ -34,7 +34,7 @@ permissions:
 jobs:
   vm:
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     env:
       CPU: ${{ inputs.cpu }}
     steps:
@@ -110,7 +110,7 @@ jobs:
           scp -q -P 2222 -i "$RUNNER_TEMP/key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             install.sh ci/vm-tests.sh ci/tailwind-test.sh ci/mongodb-test.sh tester@127.0.0.1:/tmp/
       - name: Run install.sh in the VM (bun, opencode, cline, tailwindcss, mongodb)
-        if: inputs.tests != 'claude'
+        if: inputs.tests != 'claude' && inputs.tests != 'codex'
         env:
           GH_TOKEN: ${{ github.token }}
           TOOLS: ${{ inputs.tests == 'all' && 'bun opencode cline tailwindcss mongodb' || inputs.tests }}
@@ -136,6 +136,32 @@ jobs:
             "$RUNNER_TEMP/vm" 'grep -q "qemu-x86_64 -cpu max" ~/.local/bin/claude'
             n=$("$RUNNER_TEMP/vm" 'sudo dmesg | grep -ic "invalid opcode"' || true)
             [ "$n" = 1 ] || { echo "::error::expected exactly one illegal instruction (the installer's probe), found $n"; exit 1; }
+          fi
+          "$RUNNER_TEMP/vm" 'sudo dmesg -C'
+      # Codex CLI's official package should run natively here too. If a future release regresses, install.sh falls
+      # back to QEMU, and the wrapper check below fails instead of quietly accepting the fallback.
+      - name: Run install.sh in the VM (codex)
+        if: inputs.stress == '0' && (inputs.tests == 'all' || inputs.tests == 'codex')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/vm" 'sudo dmesg -C'
+          for attempt in 1 2 3; do
+            "$RUNNER_TEMP/vm" "GITHUB_TOKEN=$GH_TOKEN bash /tmp/install.sh codex" && break
+            echo "::warning::install.sh codex failed (attempt $attempt)"
+            [ $attempt -lt 3 ]
+          done
+          "$RUNNER_TEMP/vm" 'cat ~/.local/bin/codex'
+          "$RUNNER_TEMP/vm" 'grep -q "check_for_update_on_startup=false -c features.daemon_auto_start=false" ~/.local/bin/codex'
+          if [ "$CPU" != max ]; then
+            "$RUNNER_TEMP/vm" '! grep -q qemu-x86_64 ~/.local/bin/codex'
+            n=$("$RUNNER_TEMP/vm" 'sudo dmesg | grep -ic "invalid opcode"' || true)
+            [ "$n" = 0 ] || {
+              echo "::error::Codex hit $n illegal instruction(s) on the emulated CPU"
+              "$RUNNER_TEMP/vm" 'sudo dmesg | grep -i "invalid opcode" | tail -5'
+              exit 1
+            }
           fi
           "$RUNNER_TEMP/vm" 'sudo dmesg -C'
       - name: Use every tool on the emulated CPU

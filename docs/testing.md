@@ -18,6 +18,14 @@ hardware does. A control run of the official binary on the same model must SIGIL
 - Tailwind CSS: `ci/tailwind-test.sh` builds a project that uses the bundled typography and forms plugins and a
   JS config, again with `--minify` (Lightning CSS), and in `--watch` mode, where a new class in a new file must
   reach the stylesheet. The official `tailwindcss-linux-x64` is the control: it must die on the same models.
+- Codex CLI: workflow `9. Codex` runs the official package on Conroe, Opteron_G2 and the SSE2 floor — `--version`,
+  `features list`, `codex exec` to its offline login check (the path that initialises OpenSSL, where 0.176/0.177
+  crashed), the sandbox, the bundled ripgrep/bubblewrap/`codex-code-mode-host`/`codex-exec-server`/voice host,
+  and the full-screen interface — then runs `install.sh` natively (including with GitHub's API refusing, and
+  with no python3/jq for the settings edit) and down its QEMU fallback path, tracing the programs started to
+  prove the main binary only runs through QEMU there. It has no rebuilt control build: unlike the tools above,
+  the current official package is expected to pass on the old CPUs, which is what makes the fallback a guard
+  against a future regression rather than the normal path.
 - MongoDB: [`ci/mongodb-test.sh`](../ci/mongodb-test.sh) uses the server through a driver as a one-member replica
   set: text, geo and compound indexes, Decimal128 sums, regular expressions, `$lookup`, server-side JavaScript
   (`$where`, `$function`), collections compressed with snappy, zstd and zlib, a transaction, a change stream, a

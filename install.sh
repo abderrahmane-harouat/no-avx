@@ -1,22 +1,22 @@
 #!/usr/bin/env bash
 # Install opencode, Cline CLI, Bun, the Tailwind CSS standalone CLI and the MongoDB server built for old x86-64
-# CPUs (Core 2, Pentium Dual-Core, Celeron, Athlon 64 X2, Phenom II, ...), and make Claude Code and the
-# Antigravity CLI usable on them.
+# CPUs (Core 2, Pentium Dual-Core, Celeron, Athlon 64 X2, Phenom II, ...), and make Claude Code, the
+# Antigravity CLI and OpenAI Codex CLI usable on them.
 #
 #   curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash
-#   curl -fsSL .../install.sh | bash -s -- opencode cline      # only some of: bun opencode cline agy claude
+#   curl -fsSL .../install.sh | bash -s -- opencode cline      # only some of: bun opencode cline agy claude codex
 #   curl -fsSL .../install.sh | bash -s -- tailwindcss         # Tailwind CSS: installed only when named
 #   curl -fsSL .../install.sh | bash -s -- mongodb             # MongoDB (mongod, mongos): only when named
 #
 # Installs into ~/.local/bin (override with LEGACY_BIN_DIR). Any x86_64 Linux with glibc 2.17+: Debian/Ubuntu/Mint,
-# Arch, Fedora and openSUSE get QEMU (for agy and claude) from their package manager when it is needed.
+# Arch, Fedora and openSUSE get QEMU (for agy, claude and codex) from their package manager when it is needed.
 set -euo pipefail
 
 REPO=abderrahmane-harouat/no-avx
 BIN=${LEGACY_BIN_DIR:-$HOME/.local/bin}
 SHARE=${LEGACY_SHARE_DIR:-$HOME/.local/share/legacy-cpu-agents}
 tools=("$@")
-[ ${#tools[@]} -gt 0 ] || tools=(bun opencode cline agy claude)
+[ ${#tools[@]} -gt 0 ] || tools=(bun opencode cline agy claude codex)
 
 # Everything the user sees. On a terminal: colours, a progress bar for each download and a spinner with the seconds
 # so far for each slow step, so it never looks stuck. In a pipe or a log: the same lines, plain.
@@ -105,10 +105,11 @@ for i in "${!tools[@]}"; do
   case "${tools[$i]}" in
     antigravity) tools[i]=agy ;;
     claude-code) tools[i]=claude ;;
+    codex-cli) tools[i]=codex ;;
     tailwind) tools[i]=tailwindcss ;;
     mongo | mongod) tools[i]=mongodb ;;
-    bun | opencode | cline | agy | claude | tailwindcss | mongodb) ;;
-    *) die "unknown tool '${tools[$i]}' (choose from: bun opencode cline agy claude tailwindcss mongodb)" ;;
+    bun | opencode | cline | agy | claude | codex | tailwindcss | mongodb) ;;
+    *) die "unknown tool '${tools[$i]}' (choose from: bun opencode cline agy claude codex tailwindcss mongodb)" ;;
   esac
 done
 say "Installing old-CPU builds of: ${tools[*]}"
@@ -241,9 +242,11 @@ install_mongodb() {
   info "the shell (mongosh) is a separate download from MongoDB"
 }
 
-# Closed-source tools (Antigravity CLI, Claude Code) cannot be rebuilt. If the official binary runs here, it is used
-# directly; if it dies with an illegal instruction (both need SSE4.1/SSE4.2/POPCNT), it is run through QEMU's
-# user-mode emulator, which provides those instructions in software. The binary is the official, unmodified one.
+# The tools shipped as official binaries (Antigravity CLI, Claude Code, OpenAI Codex CLI): if the official binary
+# runs here, it is used directly; if it dies with an illegal instruction, it is run through QEMU's user-mode
+# emulator, which provides the missing instructions in software. The binaries are the official, unmodified ones.
+# (Codex CLI is open source, but its official package currently runs on old CPUs at full speed; the QEMU fallback
+# guards against a future release regressing.)
 
 # probe_rc <cmd...>: run it with no output and print its exit status (132 = SIGILL). On old CPUs the official binary
 # is expected to crash here, and bash reports a crashed child ("Illegal instruction (core dumped)") on its own
@@ -253,6 +256,15 @@ install_mongodb() {
 probe_rc() {
   if [ -n "${LEGACY_FORCE_QEMU:-}" ]; then echo 132; return; fi
   (exec 2>/dev/null; "$@" >/dev/null </dev/null && echo 0 || echo $?)
+}
+
+# ensure_qemu: install QEMU's user-mode emulator if it is not here yet.
+ensure_qemu() {
+  command -v qemu-x86_64 >/dev/null && return
+  info "installing QEMU with your package manager (sudo may ask for your password)"
+  pkg_install qemu-user qemu-user qemu-user qemu-linux-user ||
+    die "could not install QEMU; install your distro's qemu-user package (it provides qemu-x86_64) and run this again"
+  ok "QEMU installed"
 }
 
 # official <name> <binary> [VAR=value...]: make $BIN/<name> run the official binary: a link to it if it starts on
@@ -272,12 +284,7 @@ official() {
   if [ "$rc" -eq 132 ]; then info "$name will run through QEMU (normal on this CPU: the official build needs SSE4.1/SSE4.2)"
   else info "$name did not start natively (exit $rc); setting it up to run through QEMU"
   fi
-  if ! command -v qemu-x86_64 >/dev/null; then
-    info "installing QEMU with your package manager (sudo may ask for your password)"
-    pkg_install qemu-user qemu-user qemu-user qemu-linux-user ||
-      die "could not install QEMU; install your distro's qemu-user package (it provides qemu-x86_64) and run this again"
-    ok "QEMU installed"
-  fi
+  ensure_qemu
   {
     echo '#!/bin/sh'
     echo "# $name through QEMU: the official binary needs SSE4.1/SSE4.2/POPCNT, which this CPU lacks."
@@ -357,6 +364,288 @@ install_claude() {
   fi
 }
 
+# probe_codex <binary>: print 0 if the binary starts on this CPU, else its exit status (132 = SIGILL).
+# `codex --version` alone is not enough: it exits before OpenSSL is initialised, and that is where 0.176/0.177
+# crashed on CPUs without AVX -- so, like upstream's own release smoke test, run `codex exec` in an empty
+# CODEX_HOME: reaching the expected "Not logged in" (exit 1) proves startup got through OpenSSL initialisation.
+# LEGACY_FORCE_QEMU=1 answers 132 without running it: the tests use that to take the QEMU path on a modern CPU.
+probe_codex() {
+  if [ -n "${LEGACY_FORCE_QEMU:-}" ]; then echo 132; return; fi
+  local home=$tmp/codex-probe-home rc=0
+  mkdir -p "$home"
+  ( exec 2>/dev/null
+    if command -v timeout >/dev/null; then
+      CODEX_HOME=$home timeout 180 "$1" -c check_for_update_on_startup=false -c features.daemon_auto_start=false \
+        exec --skip-git-repo-check smoke >"$tmp/codex-probe.out" 2>&1 </dev/null
+    else
+      CODEX_HOME=$home "$1" -c check_for_update_on_startup=false -c features.daemon_auto_start=false \
+        exec --skip-git-repo-check smoke >"$tmp/codex-probe.out" 2>&1 </dev/null
+    fi ) || rc=$?
+  if [ $rc -eq 1 ] && grep -qi 'not logged in' "$tmp/codex-probe.out"; then echo 0; else echo $rc; fi
+}
+
+# Codex CLI: the official package from openai/codex (the same codex-package archive its own installer fetches),
+# checked against the SHA-256 sums file of that release. The whole package layout is kept: Codex looks for its
+# bundled ripgrep, bubblewrap and helper programs next to bin/codex.
+download_codex() {
+  local tag= asset=codex-package-x86_64-unknown-linux-musl.tar.gz mb=
+  step "codex  ${D}OpenAI Codex CLI, official build$N"
+  if spin "looking up the newest Codex CLI release" curl -fsSL --retry 3 ${auth[@]+"${auth[@]}"} \
+    -o "$tmp/codex-release.json" "https://api.github.com/repos/openai/codex/releases/latest"; then
+    tag=$(grep -o '"tag_name": *"[^"]*"' "$tmp/codex-release.json" | head -1 | cut -d'"' -f4)
+    grep -Eq '^rust-v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$tag" || tag=
+  fi
+  if [ -z "$tag" ]; then
+    rm -f "$tmp/codex-release.json"
+    spin "looking up the newest Codex CLI release another way" curl -fsSL --retry 3 \
+      -o "$tmp/codex-release.atom" "https://github.com/openai/codex/releases.atom" ||
+      fail "could not find the latest Codex CLI release; check the connection and run this again"
+    tag=$(grep -o '/releases/tag/[^"]*' "$tmp/codex-release.atom" | sed 's|.*/||' |
+      grep -E '^rust-v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+    [ -n "$tag" ] || die "could not find the latest stable Codex CLI release"
+  fi
+  if [ -s "$tmp/codex-release.json" ]; then mb=$(asset_mb "$tmp/codex-release.json" "$tag" "$asset"); fi
+  info "downloading $asset  $tag$mb"
+  get "https://github.com/openai/codex/releases/download/$tag/$asset" "$tmp/$asset" ||
+    die "could not download the Codex CLI package; check the connection and run this again"
+  curl -fsSL --retry 3 -o "$tmp/codex-package_SHA256SUMS" \
+    "https://github.com/openai/codex/releases/download/$tag/codex-package_SHA256SUMS" ||
+    die "could not download the Codex CLI checksums"
+  (cd "$tmp" && grep " $asset\$" codex-package_SHA256SUMS | sha256sum -c --quiet -) ||
+    die "checksum mismatch for $asset; run this again"
+  ok "downloaded, checksum verified"
+}
+
+# disable_codex_updates: turn off the app-server daemon's automatic updater in Codex's settings file, keeping every
+# other field (Codex preserves unknown fields when it rewrites the file itself). python3 or jq does the JSON when
+# present; the awk fallback is a small JSON scanner so even a minimal system keeps the user's settings.
+disable_codex_updates() {
+  local file=${CODEX_HOME:-$HOME/.codex}/app-server-daemon/settings.json mode=
+  mkdir -p "$(dirname "$file")" || return 1
+  if [ ! -e "$file" ] || [ ! -s "$file" ] || [ -z "$(tr -d '[:space:]' < "$file" 2>/dev/null)" ]; then
+    printf '{\n  "updater": {\n    "autoUpdateEnabled": false\n  }\n}\n' > "$file" || return 1
+    return 0
+  fi
+  mode=$(stat -c %a "$file" 2>/dev/null || true)
+  if command -v python3 >/dev/null 2>&1; then
+    if python3 - "$file" <<'PY' 2>/dev/null
+import json, os, sys
+path = sys.argv[1]
+with open(path, encoding="utf-8") as f:
+    text = f.read()
+mode = os.stat(path).st_mode & 0o777
+data = json.loads(text) if text.strip() else {}
+if not isinstance(data, dict):
+    raise SystemExit("settings.json is not a JSON object")
+if not isinstance(data.get("updater"), dict):
+    data["updater"] = {}
+data["updater"]["autoUpdateEnabled"] = False
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+os.chmod(tmp, mode)
+os.replace(tmp, path)
+PY
+    then return 0; fi
+    rm -f "$file.tmp"
+    warn "could not update $file; set updater.autoUpdateEnabled to false in it"
+    return 1
+  fi
+  if command -v jq >/dev/null 2>&1; then
+    if jq -e 'type == "object"' "$file" >/dev/null 2>&1 &&
+      jq '.updater = ((.updater | if type == "object" then . else {} end) | .autoUpdateEnabled = false)' \
+        "$file" >"$file.tmp" 2>/dev/null; then
+      [ -z "$mode" ] || chmod "$mode" "$file.tmp" 2>/dev/null || true
+      mv "$file.tmp" "$file" && return 0
+    fi
+    rm -f "$file.tmp"
+    warn "could not update $file; set updater.autoUpdateEnabled to false in it"
+    return 1
+  fi
+  if awk '
+    function skip_ws(p) {
+      while (p <= n && substr(s, p, 1) ~ /[[:space:]]/) p++
+      return p
+    }
+    function skip_string(p,   c) {
+      p++
+      while (p <= n) {
+        c = substr(s, p, 1)
+        if (c == "\\") { p += 2; continue }
+        if (c == "\"") return p + 1
+        p++
+      }
+      return 0
+    }
+    function skip_value(p,   c, d) {
+      p = skip_ws(p)
+      c = substr(s, p, 1)
+      if (c == "\"") return skip_string(p)
+      if (c == "{" || c == "[") {
+        d = 0
+        while (p <= n) {
+          c = substr(s, p, 1)
+          if (c == "\"") { p = skip_string(p); if (!p) return 0; continue }
+          if (c == "{" || c == "[") d++
+          else if (c == "}" || c == "]") { d--; if (d == 0) return p + 1 }
+          p++
+        }
+        return 0
+      }
+      while (p <= n) {
+        c = substr(s, p, 1)
+        if (c == "," || c == "}" || c == "]" || c ~ /[[:space:]]/) break
+        p++
+      }
+      return p
+    }
+    function bad(msg) { print msg > "/dev/stderr"; exit 1 }
+    { s = s $0 "\n" }
+    END {
+      n = length(s)
+      i = skip_ws(1)
+      if (substr(s, i, 1) != "{") bad("settings.json is not a JSON object")
+      i = skip_ws(i + 1)
+      if (i > n) bad("settings.json is not valid JSON")
+      top_close = 0
+      members = 0
+      upd_found = 0
+      if (substr(s, i, 1) == "}") {
+        top_close = i
+      } else {
+        while (1) {
+          if (substr(s, i, 1) != "\"") bad("settings.json is not valid JSON")
+          ks = i
+          ke = skip_string(ks)
+          if (!ke) bad("settings.json is not valid JSON")
+          key = substr(s, ks, ke - ks)
+          i = skip_ws(ke)
+          if (substr(s, i, 1) != ":") bad("settings.json is not valid JSON")
+          i = skip_ws(i + 1)
+          vs = i
+          ve = skip_value(vs)
+          if (!ve) bad("settings.json is not valid JSON")
+          members++
+          if (key == "\"updater\"") { upd_found = 1; upd_start = vs; upd_end = ve }
+          i = skip_ws(ve)
+          c = substr(s, i, 1)
+          if (c == ",") { i = skip_ws(i + 1); continue }
+          if (c == "}") { top_close = i; break }
+          bad("settings.json is not valid JSON")
+        }
+      }
+      if (!top_close || skip_ws(top_close + 1) <= n) bad("settings.json is not valid JSON")
+      if (!upd_found) {
+        ins = "\n  \"updater\": {\n    \"autoUpdateEnabled\": false\n  }\n"
+        if (members > 0) out = substr(s, 1, top_close - 1) "," ins substr(s, top_close)
+        else out = substr(s, 1, top_close - 1) ins substr(s, top_close)
+        printf "%s", out
+        exit 0
+      }
+      if (substr(s, upd_start, 1) != "{") {
+        printf "%s", substr(s, 1, upd_start - 1) "{\"autoUpdateEnabled\": false}" substr(s, upd_end)
+        exit 0
+      }
+      j = skip_ws(upd_start + 1)
+      count = 0
+      obj_members = 0
+      if (substr(s, j, 1) != "}") {
+        while (1) {
+          if (substr(s, j, 1) != "\"") bad("settings.json is not valid JSON")
+          ks = j
+          ke = skip_string(ks)
+          if (!ke) bad("settings.json is not valid JSON")
+          ikey = substr(s, ks, ke - ks)
+          j = skip_ws(ke)
+          if (substr(s, j, 1) != ":") bad("settings.json is not valid JSON")
+          j = skip_ws(j + 1)
+          vs = j
+          ve = skip_value(vs)
+          if (!ve) bad("settings.json is not valid JSON")
+          obj_members++
+          if (ikey == "\"autoUpdateEnabled\"") { count++; auto_s[count] = vs; auto_e[count] = ve }
+          j = skip_ws(ve)
+          c = substr(s, j, 1)
+          if (c == ",") { j = skip_ws(j + 1); continue }
+          if (c == "}") break
+          bad("settings.json is not valid JSON")
+        }
+      }
+      if (count > 0) {
+        out = ""
+        pos = 1
+        for (k = 1; k <= count; k++) {
+          out = out substr(s, pos, auto_s[k] - pos) "false"
+          pos = auto_e[k]
+        }
+        printf "%s", out substr(s, pos)
+        exit 0
+      }
+      ins = "\"autoUpdateEnabled\": false"
+      if (obj_members > 0) ins = ins ","
+      printf "%s", substr(s, 1, upd_start) ins substr(s, upd_start + 1)
+    }
+  ' "$file" >"$file.tmp" 2>/dev/null; then
+    [ -z "$mode" ] || chmod "$mode" "$file.tmp" 2>/dev/null || true
+    mv "$file.tmp" "$file" && return 0
+  fi
+  rm -f "$file.tmp"
+  warn "could not update $file; set updater.autoUpdateEnabled to false in it"
+  return 1
+}
+install_codex() {
+  local dir=$SHARE/codex rc v qemu=0 updates_off=0
+  rm -rf "$dir" && mkdir -p "$dir"
+  spin "unpacking" tar -xzf "$tmp/codex-package-x86_64-unknown-linux-musl.tar.gz" -C "$dir" ||
+    fail "could not unpack the Codex CLI"
+  rm -f "$tmp/codex-package-x86_64-unknown-linux-musl.tar.gz" "$tmp/codex-package_SHA256SUMS" \
+    "$tmp/codex-release.json" "$tmp/codex-release.atom"
+  [ -x "$dir/bin/codex" ] || die "unexpected Codex package layout"
+  if disable_codex_updates; then updates_off=1
+  else
+    updates_off=0
+    warn "could not turn off Codex's background daemon auto-update (see above); the startup update check is still off"
+  fi
+  rc=$(probe_codex "$dir/bin/codex")
+  rm -f "$BIN/codex" # it may be a link: writing the script below would go through it, into another program
+  if [ "$rc" -eq 0 ]; then
+    {
+      echo '#!/bin/sh'
+      echo "# Codex: the official package, with startup update checks and background daemon auto-start off."
+      echo "exec \"$dir/bin/codex\" -c check_for_update_on_startup=false -c features.daemon_auto_start=false \"\$@\""
+    } >"$BIN/codex"
+    ok "installed $(short "$BIN/codex"); the official build runs natively on this CPU"
+  else
+    # 132 = SIGILL, the expected result on old CPUs; anything else is unusual, so show it.
+    if [ "$rc" -eq 132 ]; then info "codex will run through QEMU (normal on this CPU: the official build needs newer instructions)"
+    else
+      info "codex did not start natively (exit $rc); setting it up to run through QEMU. Its startup check said:"
+      sed 's/^/    | /' "$tmp/codex-probe.out" 2>/dev/null | tail -5 || true
+    fi
+    ensure_qemu
+    {
+      echo '#!/bin/sh'
+      echo "# Codex through QEMU: the official package needs instructions this CPU lacks; its helpers are separate programs."
+      echo "exec qemu-x86_64 -cpu max \"$dir/bin/codex\" -c check_for_update_on_startup=false -c features.daemon_auto_start=false \"\$@\""
+    } >"$BIN/codex"
+    ok "installed $(short "$BIN/codex") (through QEMU; expect it to be slower than the others)"
+    qemu=1
+  fi
+  chmod +x "$BIN/codex"
+  if [ "$qemu" = 1 ]; then
+    spin "starting codex once through QEMU (this one can take a minute)" "$BIN/codex" --version ||
+      fail "codex did not start even under QEMU; please open an issue at https://github.com/$REPO"
+  else
+    spin "starting codex once to check it runs on this CPU" "$BIN/codex" --version ||
+      fail "codex did not start; please open an issue at https://github.com/$REPO"
+  fi
+  v=$(grep -m1 . "$tmp/out" || true)
+  ok "codex works${v:+: $v}"
+  installed+=("$(printf '%-9s %s' codex "$v")")
+  [ "$updates_off" = 0 ] || info "Codex's own update checks and background daemon auto-update are off; run this installer again to update"
+}
+
 # GitHub limits anonymous API calls per address (shared addresses run out); a token in GITHUB_TOKEN lifts that.
 auth=()
 [ -z "${GITHUB_TOKEN:-}" ] || auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
@@ -409,7 +698,7 @@ fi
 removal_hint() { # <tool> <path>
   local real; real=$(readlink -f "$2" 2>/dev/null || echo "$2")
   case "$real" in
-    */node_modules/*) case "$1" in opencode) echo "npm uninstall -g opencode-ai" ;; tailwindcss) echo "npm uninstall -g @tailwindcss/cli" ;; *) echo "npm uninstall -g $1" ;; esac ;;
+    */node_modules/*) case "$1" in opencode) echo "npm uninstall -g opencode-ai" ;; codex) echo "npm uninstall -g @openai/codex" ;; tailwindcss) echo "npm uninstall -g @tailwindcss/cli" ;; *) echo "npm uninstall -g $1" ;; esac ;;
     "$HOME/.opencode/"*) echo "rm -rf ~/.opencode   (and delete the ~/.opencode/bin PATH line in ~/.bashrc)" ;;
     "$HOME/.bun/bin/"*) [ "$1" = bun ] && echo "rm ~/.bun/bin/bun ~/.bun/bin/bunx" || echo "bun remove -g ${1/opencode/opencode-ai}" ;;
     "$HOME"/*) echo "rm '$2'" ;;

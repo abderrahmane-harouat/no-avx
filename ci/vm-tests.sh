@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs inside a VM whose CPU is an emulated Core 2 (workflow "6. Whole system"), after install.sh: uses bun,
-# opencode, cline, tailwindcss, mongodb and claude the way a person would, including the separate programs they start. Any illegal instruction,
-# in any process, also lands in the kernel log, which the workflow checks afterwards.
+# opencode, cline, tailwindcss, mongodb, claude and codex the way a person would, including the separate programs
+# they start. Any illegal instruction, in any process, also lands in the kernel log, which the workflow checks
+# afterwards.
 set -uo pipefail
 export PATH="$HOME/.local/bin:$PATH" OPENCODE_DISABLE_AUTOUPDATE=1 CLINE_NO_AUTO_UPDATE=1
 failed=0
@@ -83,6 +84,40 @@ claude_tests() {
   mkdir -p "$HOME/proj" && cd "$HOME/proj" || exit 1
   check "claude TUI stays up and draws" tui 600 claude
 }
+# Codex CLI here is the official package installed by install.sh and running natively (no QEMU wrapper): its
+# helpers are separate programs and its sandbox re-execs the package binary, so this also checks those on a real
+# emulated old CPU.
+codex_tests() {
+  step "codex: update settings and feature toggles"
+  check "codex --version" timeout 300 codex --version
+  check "codex wrapper turns updates off" bash -c 'grep -q "check_for_update_on_startup=false -c features.daemon_auto_start=false" "$HOME/.local/bin/codex" && ! grep -q qemu-x86_64 "$HOME/.local/bin/codex"'
+  check "codex daemon settings keep auto-update off" python3 -c 'import json, os, sys; d = json.load(open(os.path.expanduser("~/.codex/app-server-daemon/settings.json"))); sys.exit(0 if d["updater"]["autoUpdateEnabled"] is False else 1)'
+  check "codex features list has daemon_auto_start off" bash -c 'set -o pipefail; timeout 600 codex features list | tee /tmp/codex-features.txt | grep -Eq "^daemon_auto_start[[:space:]]+stable[[:space:]]+false$"'
+  cat >/tmp/codex-check-doctor.py <<'PY'
+import json
+with open("/tmp/codex-doctor.json") as f:
+    report = json.load(f)
+assert report["checks"]["updates.status"]["details"]["check for update on startup"] == "false", report
+assert report["checks"]["app_server.status"]["details"]["automatic updates"] == "disabled (configured)", report
+PY
+  step "codex: doctor reports the update settings"
+  check "codex doctor --json" bash -c 'rc=0; timeout 900 codex doctor --json >/tmp/codex-doctor.json 2>/tmp/codex-doctor.err || rc=$?; echo "doctor exit $rc"; [ $rc -eq 0 ] || [ $rc -eq 1 ] || exit $rc; python3 /tmp/codex-check-doctor.py'
+
+  step "codex: sandbox and bundled helper programs"
+  helper="$HOME/.local/share/legacy-cpu-agents/codex"
+  check "bundled ripgrep --version" timeout 300 "$helper/codex-path/rg" --version
+  check "bundled ripgrep searches" bash -c 'printf "hello legacy cpu\nsecond line\n" >/tmp/codex-rg.txt; "$HOME/.local/share/legacy-cpu-agents/codex/codex-path/rg" "legacy cpu" /tmp/codex-rg.txt'
+  check "bundled bwrap runs a command" timeout 300 "$helper/codex-resources/bwrap" --unshare-user --unshare-net --ro-bind / / -- /bin/echo codex-bwrap-ok
+  check "codex-code-mode-host --help" timeout 300 "$helper/bin/codex-code-mode-host" --help
+  check "codex-exec-server --version" timeout 300 "$helper/bin/codex-exec-server" --version
+  check "codex-voice-host starts" bash -c 'rc=0; LD_LIBRARY_PATH="$HOME/.local/share/legacy-cpu-agents/codex/codex-resources/voice/lib" timeout 300 "$HOME/.local/share/legacy-cpu-agents/codex/codex-resources/voice/bin/codex-voice-host" --help >/tmp/codex-voice.out 2>&1 || rc=$?; [ $rc -ne 132 ] && ! grep -qE "Illegal instruction|SIGILL|panic\(" /tmp/codex-voice.out'
+  check "codex sandbox runs a command" bash -c 'set -o pipefail; timeout 900 codex sandbox -- /bin/sh -c "echo codex-sandbox-ok" | tee /tmp/codex-sandbox.out | grep -q codex-sandbox-ok'
+
+  step "codex: full-screen interface"
+  mkdir -p "$HOME/proj-codex" && cd "$HOME/proj-codex" || exit 1
+  check "codex TUI stays up and draws" tui 600 codex
+  check "codex background daemon did not auto-start" bash -c 'files=$(find "$HOME/.codex/app-server-daemon" "$HOME/.codex/app-server-control" -maxdepth 1 \( -name "*.pid" -o -name "*.sock" \) 2>/dev/null || true); [ -z "$files" ]'
+}
 # The Tailwind CSS standalone CLI: builds with its bundled plugins and a JS config, --minify, --watch.
 tailwind_tests() {
   step "tailwindcss: builds, plugins, --minify and --watch"
@@ -96,7 +131,7 @@ mongodb_tests() {
   check "mongodb serves a database" env LIMIT=3600 bash "$(dirname "$0")/mongodb-test.sh" "$HOME/.local/bin/mongod"
 }
 if [ -n "${ONLY:-}" ]; then
-  case "$ONLY" in claude) claude_tests ;; tailwindcss) tailwind_tests ;; mongodb) mongodb_tests ;; *) echo "unknown ONLY=$ONLY"; failed=1 ;; esac
+  case "$ONLY" in claude) claude_tests ;; codex) codex_tests ;; tailwindcss) tailwind_tests ;; mongodb) mongodb_tests ;; *) echo "unknown ONLY=$ONLY"; failed=1 ;; esac
   echo
   [ $failed -eq 0 ] && echo "ALL PASSED" || echo "SOME FAILED"
   exit $failed
@@ -180,6 +215,7 @@ check "cline TUI stays up and draws" tui 150 cline
 [ -x "$HOME/.local/bin/tailwindcss" ] && tailwind_tests
 [ -x "$HOME/.local/bin/mongod" ] && mongodb_tests
 [ -x "$HOME/.local/bin/claude" ] && claude_tests
+[ -x "$HOME/.local/bin/codex" ] && codex_tests
 
 echo
 [ $failed -eq 0 ] && echo "ALL PASSED" || echo "SOME FAILED"

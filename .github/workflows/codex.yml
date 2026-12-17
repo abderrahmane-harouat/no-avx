@@ -1,21 +1,24 @@
 name: 9. Codex on legacy CPUs
 
-# Probe: run the official Codex CLI package on emulated old CPUs and its helper programs, to see which
-# instructions are runtime-dispatched and whether a QEMU fallback is needed.
+# OpenAI Codex CLI is open source, but its official x86-64 musl package currently runs on old CPUs without an
+# illegal instruction: the AVX/BMI instructions in it are not reached on those CPUs. This checks the official
+# package under emulated old CPUs (its helper programs and full-screen interface too), then tests what install.sh
+# sets up: the checksum-verified package with startup update checks and the background daemon's auto-update off,
+# and the QEMU fallback path if a future release regresses.
 on:
   push:
-    paths: [.github/workflows/codex.yml]
+    paths: [.github/workflows/codex.yml, install.sh, ci/tui-probe.sh]
   workflow_dispatch:
     inputs:
       version:
-        description: "Codex release (e.g. rust-v0.178.0; empty = latest stable)"
+        description: "Codex release for the CPU checks (e.g. rust-v0.178.0; empty = latest stable; install.sh always takes the latest)"
         default: ""
 
 permissions:
   contents: read
 
 jobs:
-  probe:
+  codex:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
@@ -27,160 +30,239 @@ jobs:
       - name: Download the official Codex package
         run: |
           set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user strace jq >/dev/null
           v="${{ inputs.version }}"
           if [ -z "$v" ]; then
             v=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-              'https://api.github.com/repos/openai/codex/releases?per_page=100' |
-              jq -r '.[] | select(.prerelease|not) | .tag_name' |
-              grep -E '^rust-v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+              https://api.github.com/repos/openai/codex/releases/latest 2>/dev/null |
+              jq -r '.tag_name // empty' 2>/dev/null || true)
+            grep -Eq '^rust-v[0-9]+\.[0-9]+\.[0-9]+$' <<<"$v" || v=
           fi
+          if [ -z "$v" ]; then
+            v=$(curl -fsSL https://github.com/openai/codex/releases.atom 2>/dev/null |
+              grep -o '/releases/tag/[^"]*' | sed 's|.*/||' |
+              grep -Ex 'rust-v[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)
+          fi
+          [ -n "$v" ] || { echo "::error::could not find the latest stable Codex release"; exit 1; }
           case "$v" in rust-v*) ;; *) v="rust-v$v" ;; esac
           echo "CODEX_TAG=$v" >> "$GITHUB_ENV"
           echo "Using Codex release $v"
           base="https://github.com/openai/codex/releases/download/$v"
-          curl -fsSL -o "$RUNNER_TEMP/codex-package-x86_64-unknown-linux-musl.tar.gz" "$base/codex-package-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/codex-package-x86_64-unknown-linux-musl.tar.gz" \
+            "$base/codex-package-x86_64-unknown-linux-musl.tar.gz"
           curl -fsSL -o "$RUNNER_TEMP/codex-package_SHA256SUMS" "$base/codex-package_SHA256SUMS"
           (cd "$RUNNER_TEMP" && grep ' codex-package-x86_64-unknown-linux-musl.tar.gz$' codex-package_SHA256SUMS | sha256sum -c -)
           mkdir -p "$RUNNER_TEMP/codex"
           tar -xzf "$RUNNER_TEMP/codex-package-x86_64-unknown-linux-musl.tar.gz" -C "$RUNNER_TEMP/codex"
-          chmod 0755 "$RUNNER_TEMP/codex/bin/"* "$RUNNER_TEMP/codex/codex-path/rg" \
-            "$RUNNER_TEMP/codex/codex-resources/bwrap" "$RUNNER_TEMP/codex/codex-resources/voice/bin/codex-voice-host"
           ls -la "$RUNNER_TEMP/codex" "$RUNNER_TEMP/codex/bin" "$RUNNER_TEMP/codex/codex-path" "$RUNNER_TEMP/codex/codex-resources"
           cat "$RUNNER_TEMP/codex/codex-package.json"
-          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user gdb binutils strace >/dev/null
-      - name: User namespaces and bubblewrap on the runner
-        continue-on-error: true
+      - name: Enable unprivileged user namespaces for Codex's bubblewrap sandbox
         run: |
-          set +e
-          id
-          unshare -Ur true; echo "unshare -Ur exit $?"
-          sysctl kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns 2>&1
+          set -euo pipefail
           C="$RUNNER_TEMP/codex"
-          "$C/codex-resources/bwrap" --version
-          "$C/codex-resources/bwrap" --unshare-user --ro-bind / / -- /bin/echo bwrap-userns-ok; echo "bwrap userns exit $?"
-          "$C/codex-resources/bwrap" --unshare-user --unshare-net --ro-bind / / -- /bin/echo bwrap-netns-ok; echo "bwrap netns exit $?"
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>&1
-          sudo sysctl -w kernel.unprivileged_userns_clone=1 2>&1
-          unshare -Ur true; echo "unshare -Ur after sysctl exit $?"
-          "$C/codex-resources/bwrap" --unshare-user --unshare-net --ro-bind / / -- /bin/echo bwrap-netns-after-ok; echo "bwrap netns after exit $?"
-      - name: Basic native checks
-        continue-on-error: true
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 >/dev/null 2>&1 || true
+          "$C/codex-resources/bwrap" --unshare-user --unshare-net --ro-bind / / -- /bin/echo bwrap-netns-ok |
+            grep -q bwrap-netns-ok
+      - name: Official package and its helpers on emulated old CPUs
         run: |
-          set +e
-          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          set -uo pipefail
+          export HOME="$RUNNER_TEMP/home-probe" && mkdir -p "$HOME"
           C="$RUNNER_TEMP/codex"
-          run() { echo "--- $*"; timeout 120 "$@" >"$RUNNER_TEMP/run.out" 2>&1; local rc=$?; tail -25 "$RUNNER_TEMP/run.out"; echo "exit $rc"; }
-          run "$C/bin/codex" --version
-          run "$C/bin/codex" --help
-          run "$C/bin/codex" features list
-          run "$C/bin/codex" doctor --summary --no-color --ascii
-          run "$C/bin/codex" login status
-          run "$C/bin/codex" exec --help
-          run "$C/bin/codex" app-server --help
-          run "$C/bin/codex" sandbox --help
-          run "$C/bin/codex" sandbox -- /bin/sh -c 'echo sandbox-ok'
-          run "$C/codex-path/rg" --version
-          run "$C/codex-path/rg" legacy "$C/codex-package.json"
-          run "$C/codex-resources/bwrap" --version
-          run "$C/codex-resources/bwrap" --unshare-user --ro-bind / / -- /bin/echo bwrap-ok
-          run "$C/bin/codex-code-mode-host" --help
-          run "$C/bin/codex-exec-server" --version
-          run "$C/bin/codex-exec-server" --help
-          ln -sf "$C/bin/codex" "$RUNNER_TEMP/codex-linux-sandbox"
-          run "$RUNNER_TEMP/codex-linux-sandbox" --help
-          echo '--- voice-host ldd'; ldd "$C/codex-resources/voice/bin/codex-voice-host" 2>&1 | head -20
-          LD_LIBRARY_PATH="$C/codex-resources/voice/lib" run "$C/codex-resources/voice/bin/codex-voice-host" --help
-      - name: Version and helper programs on emulated CPUs
-        continue-on-error: true
-        run: |
-          set +e
-          export HOME="$RUNNER_TEMP/home"
-          C="$RUNNER_TEMP/codex"
+          floor_cpu="qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-popcnt,-abm,-sse4a,-monitor,+cx16,+lahf-lm"
           ln -sf "$C/bin/codex" "$RUNNER_TEMP/codex-linux-sandbox"
           printf 'hello legacy cpu\nsecond line\n' > "$RUNNER_TEMP/rg.txt"
-          qrun() { # qrun <cpu> <program> [args...]
-            local cpu=$1; shift
-            local model=$cpu
-            [ "$cpu" = floor ] && model="qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-popcnt,-abm,-sse4a,-monitor,+cx16,+lahf-lm"
-            local rc=0 out
+          bad=0
+          qrun() { # qrun <cpu> <ok|no-sigill|exit-code> <program> [args...]
+            local cpu=$1 expect=$2; shift 2
+            local model=$cpu rc=0 out
+            [ "$cpu" = floor ] && model=$floor_cpu
             out=$(timeout 300 qemu-x86_64 -cpu "$model" "$@" 2>&1) || rc=$?
             echo "[$cpu] $(basename "$1") -> exit $rc: $(printf '%s' "$out" | tail -2 | tr '\n' ' ' | cut -c1-180)"
-            return 0
+            case "$expect" in
+              ok) [ $rc -eq 0 ] || { echo "::error::[$cpu] $(basename "$1") failed (exit $rc)"; bad=1; } ;;
+              no-sigill) { [ $rc -ne 132 ] && ! grep -qE 'Illegal instruction|SIGILL|panic\(' <<<"$out"; } ||
+                { echo "::error::[$cpu] $(basename "$1") crashed (exit $rc)"; bad=1; } ;;
+              *) [ $rc -eq "$expect" ] || { echo "::error::[$cpu] $(basename "$1") expected exit $expect, got $rc"; bad=1; } ;;
+            esac
+            LAST_OUT=$out
           }
-          for cpu in Conroe Penryn Nehalem Westmere SandyBridge Opteron_G2 floor max; do
-            qrun "$cpu" "$C/bin/codex" --version
-          done
           for cpu in Conroe Opteron_G2 floor; do
-            qrun "$cpu" "$C/bin/codex" features list
-            qrun "$cpu" "$C/bin/codex" doctor --summary --no-color --ascii
-            qrun "$cpu" "$C/bin/codex" login status
-            qrun "$cpu" "$C/bin/codex" sandbox --help
-            qrun "$cpu" "$C/bin/codex" sandbox -- /bin/sh -c 'echo sandbox-ok'
-            qrun "$cpu" "$RUNNER_TEMP/codex-linux-sandbox" --help
-            qrun "$cpu" "$C/codex-path/rg" --version
-            qrun "$cpu" "$C/codex-path/rg" hello "$RUNNER_TEMP/rg.txt"
-            qrun "$cpu" "$C/codex-resources/bwrap" --version
-            qrun "$cpu" "$C/codex-resources/bwrap" --unshare-user --ro-bind / / -- /bin/echo bwrap-ok
-            qrun "$cpu" "$C/bin/codex-code-mode-host" --help
-            qrun "$cpu" "$C/bin/codex-exec-server" --version
-            qrun "$cpu" "$C/bin/codex-exec-server" --help
-            LD_LIBRARY_PATH="$C/codex-resources/voice/lib" qrun "$cpu" "$C/codex-resources/voice/bin/codex-voice-host" --help
+            qrun "$cpu" ok "$C/bin/codex" --version
+            grep -q 'codex-cli' <<<"$LAST_OUT" || { echo "::error::[$cpu] no version in codex --version"; bad=1; }
+            # --version exits before OpenSSL is initialised, which is where 0.176/0.177 crashed: `codex exec`
+            # in an empty CODEX_HOME must get as far as "Not logged in" (exit 1) on every model.
+            qrun "$cpu" 1 /usr/bin/env CODEX_HOME="$RUNNER_TEMP/home-exec-$cpu" "$C/bin/codex" \
+              -c check_for_update_on_startup=false -c features.daemon_auto_start=false exec --skip-git-repo-check smoke
+            grep -qi 'not logged in' <<<"$LAST_OUT" || { echo "::error::[$cpu] codex exec did not reach the login check"; bad=1; }
+            qrun "$cpu" ok "$C/bin/codex" features list
+            qrun "$cpu" ok "$C/bin/codex" sandbox -- /bin/sh -c 'echo sandbox-ok'
+            grep -q 'sandbox-ok' <<<"$LAST_OUT" || { echo "::error::[$cpu] codex sandbox did not run the command"; bad=1; }
+            qrun "$cpu" ok "$RUNNER_TEMP/codex-linux-sandbox" --help
+            qrun "$cpu" ok "$C/codex-path/rg" --version
+            qrun "$cpu" ok "$C/codex-path/rg" hello "$RUNNER_TEMP/rg.txt"
+            grep -q 'hello legacy cpu' <<<"$LAST_OUT" || { echo "::error::[$cpu] rg did not find the test line"; bad=1; }
+            qrun "$cpu" ok "$C/codex-resources/bwrap" --version
+            qrun "$cpu" ok "$C/codex-resources/bwrap" --unshare-user --unshare-net --ro-bind / / -- /bin/echo bwrap-ok
+            grep -q 'bwrap-ok' <<<"$LAST_OUT" || { echo "::error::[$cpu] bwrap did not run a command"; bad=1; }
+            qrun "$cpu" ok "$C/bin/codex-code-mode-host" --help
+            qrun "$cpu" ok "$C/bin/codex-exec-server" --version
+            LD_LIBRARY_PATH="$C/codex-resources/voice/lib" qrun "$cpu" no-sigill \
+              "$C/codex-resources/voice/bin/codex-voice-host" --help
           done
-      - name: Full-screen interface under QEMU (Conroe, Opteron_G2, floor)
-        continue-on-error: true
+          exit $bad
+      - name: Full-screen interface on emulated old CPUs
         run: |
-          set +e
-          export HOME="$RUNNER_TEMP/home"
+          set -euo pipefail
+          export HOME="$RUNNER_TEMP/home-probe"
           mkdir -p "$RUNNER_TEMP/proj" && cd "$RUNNER_TEMP/proj"
           for cpu in Conroe Opteron_G2 floor; do
             echo "=== TUI on $cpu"
             timeout 180 bash "$GITHUB_WORKSPACE/legacy/ci/tui-probe.sh" "$cpu" 60 \
               "$RUNNER_TEMP/codex/bin/codex" --no-daemon -c check_for_update_on_startup=false
-            echo "TUI $cpu exit $?"
           done
-      - name: Full-screen interface with the default background server (Conroe, floor)
-        continue-on-error: true
+
+      # install.sh with GitHub's API refusing, so this also tests the release-feed fallback for Codex. A CPU where
+      # the official package starts natively gets a wrapper with the update-check and daemon-auto-start settings off,
+      # and the user's other daemon settings kept.
+      - name: install.sh codex, native path and release-feed fallback
+        env:
+          GITHUB_TOKEN: not-a-token
         run: |
-          set +e
-          export HOME="$RUNNER_TEMP/home-tui" && mkdir -p "$HOME" "$RUNNER_TEMP/proj2" && cd "$RUNNER_TEMP/proj2"
-          for cpu in Conroe floor; do
-            echo "=== default TUI on $cpu"
-            timeout 180 bash "$GITHUB_WORKSPACE/legacy/ci/tui-probe.sh" "$cpu" 60 \
-              "$RUNNER_TEMP/codex/bin/codex"
-            echo "default TUI $cpu exit $?"
+          set -euo pipefail
+          export LEGACY_BIN_DIR="$RUNNER_TEMP/bin-native" LEGACY_SHARE_DIR="$RUNNER_TEMP/share-native" HOME="$RUNNER_TEMP/home-native"
+          mkdir -p "$HOME/.codex/app-server-daemon"
+          cat > "$HOME/.codex/app-server-daemon/settings.json" <<'JSON'
+          {"remoteControlEnabled":false,"shutdownGraceSeconds":30,"updater":{"autoUpdateEnabled":true,"updateIntervalMinutes":120},"futureSetting":{"kept":true}}
+          JSON
+          bash legacy/install.sh codex | tee "$RUNNER_TEMP/install-native.log"
+          grep -q "Codex CLI release another way" "$RUNNER_TEMP/install-native.log"
+          grep -q "downloaded, checksum verified" "$RUNNER_TEMP/install-native.log"
+          grep -q "codex works: codex-cli" "$RUNNER_TEMP/install-native.log"
+          wrap="$LEGACY_BIN_DIR/codex"
+          echo "--- $wrap"; cat "$wrap"
+          grep -qF -- ' -c check_for_update_on_startup=false -c features.daemon_auto_start=false "$@"' "$wrap"
+          ! grep -q 'qemu-x86_64' "$wrap"
+          jq -e '.updater.autoUpdateEnabled == false and .updater.updateIntervalMinutes == 120 and .remoteControlEnabled == false and .shutdownGraceSeconds == 30 and .futureSetting.kept == true' \
+            "$HOME/.codex/app-server-daemon/settings.json"
+          "$wrap" --version
+          "$wrap" features list | tee "$RUNNER_TEMP/features-native.txt" | grep -Eq '^daemon_auto_start[[:space:]]+stable[[:space:]]+false$'
+          rc=0; timeout 300 "$wrap" doctor --json > "$RUNNER_TEMP/doctor-native.json" 2>"$RUNNER_TEMP/doctor-native.err" || rc=$?
+          echo "doctor exit $rc (1 is expected without credentials)"
+          jq -e '.checks["updates.status"].details["check for update on startup"] == "false"' "$RUNNER_TEMP/doctor-native.json"
+          jq -e '.checks["app_server.status"].details["automatic updates"] == "disabled (configured)"' "$RUNNER_TEMP/doctor-native.json"
+
+      # The settings-file edit falls back to a small awk JSON scanner when there is no python3 or jq. Run the
+      # installer with a PATH that has neither, and check the user's other settings survive.
+      - name: install.sh codex, settings edit without python3 or jq (awk fallback)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          farm="$RUNNER_TEMP/nopython"; mkdir -p "$farm"
+          for f in /usr/bin/* /bin/*; do
+            case "$(basename "$f")" in python*|jq|perl*) continue ;; esac
+            ln -sf "$f" "$farm/" 2>/dev/null || true
           done
-      - name: Trace programs started by codex sandbox and default TUI (Conroe)
-        continue-on-error: true
+          export LEGACY_BIN_DIR="$RUNNER_TEMP/bin-awk" LEGACY_SHARE_DIR="$RUNNER_TEMP/share-awk" HOME="$RUNNER_TEMP/home-awk"
+          mkdir -p "$HOME/.codex/app-server-daemon"
+          cat > "$HOME/.codex/app-server-daemon/settings.json" <<'JSON'
+          {"remoteControlEnabled":false,"shutdownGraceSeconds":30,"updater":{"autoUpdateEnabled":true,"updateIntervalMinutes":120},"futureSetting":{"kept":true}}
+          JSON
+          chmod 640 "$HOME/.codex/app-server-daemon/settings.json"
+          PATH="$farm" /bin/bash legacy/install.sh codex | tee "$RUNNER_TEMP/install-awk.log"
+          ! grep -q "could not update" "$RUNNER_TEMP/install-awk.log"
+          grep -q "codex works: codex-cli" "$RUNNER_TEMP/install-awk.log"
+          settings="$HOME/.codex/app-server-daemon/settings.json"
+          cat "$settings"
+          grep -q '"autoUpdateEnabled":false' "$settings" || grep -q '"autoUpdateEnabled": false' "$settings"
+          ! grep -q '"autoUpdateEnabled":true' "$settings" && ! grep -q '"autoUpdateEnabled": true' "$settings"
+          grep -q '"updateIntervalMinutes":120' "$settings"
+          grep -q '"remoteControlEnabled":false' "$settings"
+          grep -q '"futureSetting":{"kept":true}' "$settings"
+          [ "$(stat -c %a "$settings")" = 640 ]
+          "$LEGACY_BIN_DIR/codex" --version
+
+      # LEGACY_FORCE_QEMU=1 makes install.sh take the path it takes on an old CPU that cannot run the official build
+      # natively. In a terminal (script), as people run it.
+      - name: install.sh codex, taking the QEMU path
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          set +e
-          export HOME="$RUNNER_TEMP/home-trace" && mkdir -p "$HOME" "$RUNNER_TEMP/proj3" && cd "$RUNNER_TEMP/proj3"
-          c="$RUNNER_TEMP/codex/bin/codex"
-          log="$RUNNER_TEMP/exec-sandbox.log"
-          timeout 300 strace -f -e trace=execve,execveat -o "$log" \
-            qemu-x86_64 -cpu Conroe "$c" sandbox -- /bin/sh -c 'echo traced' >"$RUNNER_TEMP/exec.out" 2>&1
-          echo "sandbox exit $?"
-          tail -5 "$RUNNER_TEMP/exec.out"
-          grep -E 'execve(at)?\(' "$log" | grep -v ENOENT | sed -E 's/^[0-9]+ +//' | cut -c1-260 | head -30
-          log2="$RUNNER_TEMP/exec-tui.log"
-          timeout 60 strace -f -e trace=execve,execveat -o "$log2" \
-            script -qefc "stty cols 120 rows 40; exec qemu-x86_64 -cpu Conroe $c" /dev/null \
-            >"$RUNNER_TEMP/tui-trace.out" 2>&1 < <(sleep 90)
-          echo "tui exit $?"
-          grep -E 'execve(at)?\(' "$log2" | grep -v ENOENT | sed -E 's/^[0-9]+ +//' | cut -c1-260 | sort | uniq -c | sort -rn | head -30
-          echo '--- tui output tail'; tr -d '\033' <"$RUNNER_TEMP/tui-trace.out" | sed 's/\[[0-9;?]*[a-zA-Z]//g' | tr -s ' \n' | tail -c 1200; echo
-      - name: Trace sandbox with user namespaces enabled (floor)
-        continue-on-error: true
+          set -euo pipefail
+          export LEGACY_BIN_DIR="$RUNNER_TEMP/bin-qemu" LEGACY_SHARE_DIR="$RUNNER_TEMP/share-qemu" HOME="$RUNNER_TEMP/home-qemu"
+          export TERM=xterm LANG=C.UTF-8 LEGACY_FORCE_QEMU=1
+          mkdir -p "$HOME"
+          script -qefc "bash legacy/install.sh codex" /dev/null | tee "$RUNNER_TEMP/install-qemu.log"
+          ! grep -q "Codex CLI release another way" "$RUNNER_TEMP/install-qemu.log"
+          grep -q "codex works: codex-cli" "$RUNNER_TEMP/install-qemu.log"
+          wrap="$LEGACY_BIN_DIR/codex"
+          echo "--- $wrap"; cat "$wrap"
+          grep -qF "exec qemu-x86_64 -cpu max \"$LEGACY_SHARE_DIR/codex/bin/codex\" -c check_for_update_on_startup=false -c features.daemon_auto_start=false \"\$@\"" "$wrap"
+          jq -e '.updater.autoUpdateEnabled == false' "$HOME/.codex/app-server-daemon/settings.json"
+          "$wrap" --version
+          "$wrap" features list | tee "$RUNNER_TEMP/features-qemu.txt" | grep -Eq '^daemon_auto_start[[:space:]]+stable[[:space:]]+false$'
+          timeout 300 "$wrap" sandbox -- /bin/sh -c 'echo qemu-wrapper-sandbox-ok' | tee "$RUNNER_TEMP/qemu-sandbox.out"
+          grep -q 'qemu-wrapper-sandbox-ok' "$RUNNER_TEMP/qemu-sandbox.out"
+          rc=0; timeout 600 "$wrap" doctor --json > "$RUNNER_TEMP/doctor-qemu.json" 2>"$RUNNER_TEMP/doctor-qemu.err" || rc=$?
+          echo "doctor exit $rc (1 is expected without credentials)"
+          jq -e '.checks["updates.status"].details["check for update on startup"] == "false"' "$RUNNER_TEMP/doctor-qemu.json"
+          jq -e '.checks["app_server.status"].details["automatic updates"] == "disabled (configured)"' "$RUNNER_TEMP/doctor-qemu.json"
+
+      # qemu-user does not follow a program into the programs it starts, so trace every program started: the main
+      # binary must go through QEMU with the update settings, its self-reexec as codex-linux-sandbox is its helper
+      # mode (checked on old CPUs above), and no background daemon may auto-start.
+      - name: QEMU wrapper uses QEMU, keeps daemon off, and its TUI stays up
         run: |
-          set +e
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null
-          sudo sysctl -w kernel.unprivileged_userns_clone=1 2>/dev/null
-          export HOME="$RUNNER_TEMP/home-sb" && mkdir -p "$HOME"
-          c="$RUNNER_TEMP/codex/bin/codex"
-          echo '--- native sandbox'
-          timeout 120 "$c" sandbox -- /bin/sh -c 'echo native-sandbox-ok' 2>&1; echo "exit $?"
-          echo '--- floor sandbox'
-          timeout 120 qemu-x86_64 -cpu floor "$c" sandbox -- /bin/sh -c 'echo floor-sandbox-ok' 2>&1; echo "exit $?"
-          echo '--- floor sandbox with network access'
-          timeout 120 qemu-x86_64 -cpu floor "$c" -c sandbox_workspace_write.network_access=true sandbox -- /bin/sh -c 'echo floor-sandbox-net-ok' 2>&1; echo "exit $?"
-          echo '--- floor legacy landlock'
-          timeout 120 qemu-x86_64 -cpu floor "$c" -c features.use_legacy_landlock=true sandbox -- /bin/sh -c 'echo floor-landlock-ok' 2>&1; echo "exit $?"
+          set -uo pipefail
+          export HOME="$RUNNER_TEMP/home-qemu" TERM=xterm-256color LANG=C.UTF-8
+          bin="$RUNNER_TEMP/bin-qemu/codex" real="$RUNNER_TEMP/share-qemu/codex/bin/codex"
+          mkdir -p "$HOME/proj-trace" && cd "$HOME/proj-trace" && git init -q .
+          trace() { # trace <log> <seconds> <command line>
+            local log=$1 secs=$2 rc=0; shift 2
+            setsid --wait timeout --signal=TERM --kill-after=15 "$secs" strace -f -s 512 -e trace=execve,execveat -o "$log" \
+              script -qefc "stty cols 120 rows 40; exec $*" /dev/null >"$log.out" 2>&1 < <(sleep $((secs + 30))) || rc=$?
+            echo "exit $rc, $(wc -c <"$log.out") bytes drawn; programs started:"
+            grep -E 'execve(at)?\(' "$log" | grep -v ENOENT | sed -E 's/^[0-9]+ +//' | cut -c1-220 | sort | uniq -c | sort -rn | head -30 || true
+            return $rc
+          }
+          echo "=== full-screen interface, as installed"
+          trace "$RUNNER_TEMP/exec-tui.log" 75 "$bin"; tui_rc=$?
+          echo "--- TUI output tail:"
+          sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$RUNNER_TEMP/exec-tui.log.out" | tr -s '\r' '\n' | grep -a . | tail -20 | cut -c1-200 || true
+          [ $tui_rc -eq 124 ] || [ $tui_rc -eq 0 ] || { echo "::error::the installed TUI exited early ($tui_rc)"; exit 1; }
+          [ "$(wc -c <"$RUNNER_TEMP/exec-tui.log.out")" -ge 200 ] || { echo "::error::the installed TUI drew almost nothing"; exit 1; }
+          ! grep -qE 'Illegal instruction|SIGILL|panic\(' "$RUNNER_TEMP/exec-tui.log.out" || { echo "::error::the installed TUI crashed"; exit 1; }
+          grep -qF 'qemu-x86_64", "-cpu", "max", "'"$real"'", "-c", "check_for_update_on_startup=false", "-c", "features.daemon_auto_start=false"' \
+            "$RUNNER_TEMP/exec-tui.log" || { echo "::error::the main Codex binary was not started through QEMU with the update settings"; exit 1; }
+          direct=$(grep -E "execve\(\"$real\"|execve\(\"[^\"]*/codex-linux-sandbox\"" "$RUNNER_TEMP/exec-tui.log" | grep -v ENOENT || true)
+          if [ -n "$direct" ]; then
+            echo "direct self-exec (must be helper mode only):"
+            echo "$direct"
+            if grep -v '\["[^"]*codex-linux-sandbox"' <<<"$direct" | grep -q .; then
+              echo "::error::the main Codex binary was started outside QEMU"; exit 1
+            fi
+          fi
+          daemon_files=$(find "$HOME/.codex/app-server-daemon" "$HOME/.codex/app-server-control" -maxdepth 1 \
+            \( -name '*.pid' -o -name '*.sock' \) 2>/dev/null || true)
+          if [ -n "$daemon_files" ]; then
+            echo "::error::the background daemon auto-started"
+            echo "$daemon_files"
+            exit 1
+          fi
+          echo "=== sandbox, as installed"
+          timeout 300 strace -f -s 512 -e trace=execve,execveat -o "$RUNNER_TEMP/exec-sandbox.log" \
+            "$bin" sandbox -- /bin/sh -c 'echo traced-sandbox-ok' >"$RUNNER_TEMP/exec-sandbox.out" 2>&1
+          cat "$RUNNER_TEMP/exec-sandbox.out"
+          grep -q 'traced-sandbox-ok' "$RUNNER_TEMP/exec-sandbox.out" || { echo "::error::sandbox did not run the command"; exit 1; }
+          grep -E 'execve(at)?\(' "$RUNNER_TEMP/exec-sandbox.log" | grep -v ENOENT | sed -E 's/^[0-9]+ +//' | cut -c1-220 | head -20
+          grep -qF 'qemu-x86_64", "-cpu", "max", "'"$real"'", "-c", "check_for_update_on_startup=false", "-c", "features.daemon_auto_start=false"' \
+            "$RUNNER_TEMP/exec-sandbox.log" || { echo "::error::sandbox ran the main binary outside QEMU"; exit 1; }
+          direct=$(grep -E "execve\(\"$real\"|execve\(\"[^\"]*/codex-linux-sandbox\"" "$RUNNER_TEMP/exec-sandbox.log" | grep -v ENOENT || true)
+          if [ -n "$direct" ]; then
+            echo "direct self-exec (must be helper mode only):"
+            echo "$direct"
+            if grep -v '\["[^"]*codex-linux-sandbox"' <<<"$direct" | grep -q .; then
+              echo "::error::sandbox ran the main Codex binary outside QEMU"; exit 1
+            fi
+          fi

@@ -4,7 +4,7 @@
 
 ### Modern developer tools on old PCs
 
-Run **opencode**, **Cline**, **Claude Code**, **Antigravity**, **Bun**, **Tailwind CSS** and **MongoDB** on<br />
+Run **opencode**, **Cline**, **Claude Code**, **Codex CLI**, **Antigravity**, **Bun**, **Tailwind CSS** and **MongoDB** on<br />
 Core 2, Pentium Dual-Core, Athlon 64 X2, Phenom II and other CPUs without SSE4.2 or AVX.
 
 <br />
@@ -14,6 +14,7 @@ Core 2, Pentium Dual-Core, Athlon 64 X2, Phenom II and other CPUs without SSE4.2
 <img src="https://img.shields.io/badge/-Cline-5B4FE9?style=for-the-badge" alt="Cline" />
 <br />
 <img src="https://img.shields.io/badge/-Claude%20Code-D97706?style=for-the-badge&logo=anthropic&logoColor=white" alt="Claude Code" />
+<img src="https://img.shields.io/badge/-Codex%20CLI-000000?style=for-the-badge&logo=openai&logoColor=white" alt="Codex CLI" />
 <img src="https://img.shields.io/badge/-Antigravity-4285F4?style=for-the-badge&logo=google&logoColor=white" alt="Antigravity" />
 <img src="https://img.shields.io/badge/-Tailwind%20CSS-06B6D4?style=for-the-badge&logo=tailwindcss&logoColor=white" alt="Tailwind CSS" />
 <img src="https://img.shields.io/badge/-MongoDB-47A248?style=for-the-badge&logo=mongodb&logoColor=white" alt="MongoDB" />
@@ -89,6 +90,12 @@ curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/in
 curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- agy
 ```
 
+**Codex CLI**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- codex
+```
+
 **Bun**
 
 ```sh
@@ -113,7 +120,7 @@ curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/in
 curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- opencode cline
 ```
 
-**All of them except Tailwind CSS and MongoDB** (`bun`, `opencode`, `cline`, `agy` and `claude`): no name at all.
+**All of them except Tailwind CSS and MongoDB** (`bun`, `opencode`, `cline`, `agy`, `claude` and `codex`): no name at all.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash
@@ -163,6 +170,7 @@ Only the first single-core Athlon 64s and early 64-bit Pentium 4s lack `cx16`.
 | **Tailwind CSS standalone CLI** | 4.3.5 | ⚡ rebuilt from source |
 | **MongoDB server** | 9.0.9 | ⚡ rebuilt from source |
 | **Claude Code** | newest at install time | 🐢 official binary, through QEMU if it crashes |
+| **Codex CLI** | newest at install time | ⚡ official package, runs natively (QEMU only if a future release regresses) |
 | **Antigravity CLI** | newest at install time | 🐢 official binary, through QEMU if it crashes |
 
 ⚡ The rebuilt tools run at full speed and are published on the
@@ -171,17 +179,23 @@ Only the first single-core Athlon 64s and early 64-bit Pentium 4s lack `cx16`.
 🐢 Claude Code and Antigravity are closed source, so they cannot be rebuilt: QEMU supplies the missing instructions
 in software, which is slower, mostly at start.
 
+Codex CLI is open source but is not rebuilt here either: upstream fixed the OpenSSL build that crashed on these
+CPUs (0.176.1/0.177.1 and later), so the installer takes the same official package its own installer fetches,
+checks it against its SHA-256 sums and probes a real start-up. It runs at full speed; if a future release
+regresses, the installer falls back to QEMU like Claude Code.
+
 ## <a name="good-to-know">💡 Good to know</a>
 
-👉 **Don't run `opencode upgrade`**: it would bring back the official build, which crashes. Cline's auto-update is
-already off.
+👉 **Don't run `opencode upgrade`**: it would bring back the official build, which crashes. Cline's auto-update
+and Codex's update checks are already off; run the installer again to update either.
 
 👉 **To update**, run the installer again.
 
 👉 **On a slow PC**, if `opencode` exits with `ECONNREFUSED` or `cline hub start` times out, run it again: the
 background part was still starting.
 
-👉 **No `sudo`** is needed, except to install QEMU for `agy` and `claude`, and ripgrep for `claude`.
+👉 **No `sudo`** is needed, except to install QEMU for `agy` and `claude` (and for `codex` only if it ever falls
+back to QEMU), and ripgrep for `claude`.
 
 ## <a name="tested">🧪 How well is it tested?</a>
 
@@ -209,4 +223,4 @@ builds are run the same way and must crash, which proves the test works.
 The scripts, workflows and docs in this repo are [MIT](LICENSE). Each file in [`patches/`](patches) modifies an
 upstream project and is under that project's license (WebKit: BSD/LGPL, Bun: MIT, Cline: Apache-2.0), and so are
 the binaries the workflows build (opencode and Tailwind CSS: MIT; MongoDB: the Server Side Public License, whose
-text is in the archive beside the programs).
+text is in the archive beside the programs). Codex CLI is OpenAI's official package, unmodified (Apache-2.0).

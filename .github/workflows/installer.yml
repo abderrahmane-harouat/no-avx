@@ -13,7 +13,7 @@ permissions:
 jobs:
   install:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install bun, opencode and cline
@@ -86,3 +86,26 @@ jobs:
           [ -f "$LEGACY_SHARE_DIR/mongodb/LICENSE-Community.txt" ]
           sudo apt-get update -qq && sudo apt-get install -y -qq python3-pymongo >/dev/null
           bash ci/mongodb-test.sh "$LEGACY_BIN_DIR/mongod"
+
+      # Codex CLI is the official package, with the startup update check off in its wrapper and the background
+      # daemon's auto-update off in its settings file. It runs natively on the runner's modern CPU.
+      - name: Codex CLI (official package, updates off)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          export LEGACY_BIN_DIR="$RUNNER_TEMP/bin6" LEGACY_SHARE_DIR="$RUNNER_TEMP/share6" HOME="$RUNNER_TEMP/home6"
+          mkdir -p "$HOME"
+          bash install.sh codex | tee "$RUNNER_TEMP/codex.log"
+          grep -q "downloaded, checksum verified" "$RUNNER_TEMP/codex.log"
+          grep -q "codex works: codex-cli" "$RUNNER_TEMP/codex.log"
+          wrap="$LEGACY_BIN_DIR/codex"
+          grep -qF -- ' -c check_for_update_on_startup=false -c features.daemon_auto_start=false "$@"' "$wrap"
+          ! grep -q 'qemu-x86_64' "$wrap"
+          "$wrap" --version
+          "$wrap" features list | grep -Eq '^daemon_auto_start[[:space:]]+stable[[:space:]]+false$'
+          python3 -c 'import json, os; d = json.load(open(os.path.expanduser("~/.codex/app-server-daemon/settings.json"))); assert d["updater"]["autoUpdateEnabled"] is False'
+          rc=0; timeout 300 "$wrap" doctor --json > "$RUNNER_TEMP/codex-doctor.json" 2>"$RUNNER_TEMP/codex-doctor.err" || rc=$?
+          echo "doctor exit $rc (1 is expected without credentials)"
+          python3 -c 'import json, sys; r = json.load(open(sys.argv[1])); assert r["checks"]["updates.status"]["details"]["check for update on startup"] == "false" and r["checks"]["app_server.status"]["details"]["automatic updates"] == "disabled (configured)"' \
+            "$RUNNER_TEMP/codex-doctor.json"

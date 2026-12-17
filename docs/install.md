@@ -2,7 +2,7 @@
 
 [← Back to the README](../README.md)
 
-## Already had opencode or Cline installed?
+## Already had opencode, Cline or Codex installed?
 
 If you installed the official opencode or Cline before, those copies are still on the PC. They are the ones that
 crash with `Illegal instruction (core dumped)`, and they can **shadow** (hide) the new builds: typing `opencode`
@@ -18,7 +18,7 @@ Removing the old copies is optional once the new ones come first, but it avoids 
 
 | Old copy came from | Where it lives | Remove with |
 | --- | --- | --- |
-| npm (`npm i -g opencode-ai` / `npm i -g cline`) | npm's global folder | `npm uninstall -g opencode-ai cline` |
+| npm (`npm i -g opencode-ai` / `npm i -g cline` / `npm i -g @openai/codex`) | npm's global folder | `npm uninstall -g opencode-ai cline @openai/codex` |
 | opencode's own installer (`curl https://opencode.ai/install`) | `~/.opencode/bin` | `rm -rf ~/.opencode`, then delete its `PATH` line in `~/.bashrc` |
 | Bun (`bun add -g ...`) | `~/.bun/bin` | `bun remove -g opencode-ai cline` |
 
@@ -28,7 +28,8 @@ where programs are) or run the installer again.
 ## Good to know
 
 - **Don't run `opencode upgrade`.** It would replace this build with the official one, which crashes on old CPUs.
-  Cline's auto-update is already turned off in this build.
+  Cline's auto-update is already turned off in this build, and so are Codex's update checks (both the start-up
+  check and its background daemon's updater).
 - To update later, just run the installer again: it always fetches the newest builds from this repo.
 - If the installer says it could not list the releases, GitHub is limiting anonymous requests from your address
   (common on shared connections). Wait a few minutes, or set `GITHUB_TOKEN` to a GitHub token first.
@@ -38,8 +39,14 @@ where programs are) or run the installer again.
   on your CPU, the installer runs the official binary through QEMU, which provides the missing instructions in
   software. That is slower than native: expect a pause when it starts. `agy` keeps working after Antigravity
   updates itself; Claude Code's background updates are off, so run the installer again to update it.
+- **Codex CLI** is the official package from OpenAI, unmodified: since 0.176.1/0.177.1 upstream builds it without
+  AVX (`-march=x86-64` for its OpenSSL and libcap), so it runs natively at full speed on these CPUs. The installer
+  checks its SHA-256 sums, probes a real start-up (`codex exec`, which initialises OpenSSL; `--version` alone
+  would miss a crash there), keeps the whole package layout its bundled ripgrep, bubblewrap and helpers live in,
+  and turns its update checks off. If a future release ever crashes this way again, the installer falls back to
+  QEMU, like `agy` and `claude`.
 - Everything goes into `~/.local/bin` and `~/.local/share/legacy-cpu-agents`; nothing needs `sudo` except
-  installing QEMU for `agy` and `claude`, and ripgrep for `claude`. On Arch, if pacman's package list is out of date, that runs a full `pacman -Syu`.
+  installing QEMU for `agy` and `claude` (and `codex` only on the fallback), and ripgrep for `claude`. On Arch, if pacman's package list is out of date, that runs a full `pacman -Syu`.
 
 ## MongoDB
 

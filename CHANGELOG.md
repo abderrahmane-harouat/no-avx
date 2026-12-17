@@ -1,5 +1,15 @@
 # Changes
 
+## 2026-12-17
+
+- New: **OpenAI Codex CLI**, installed with `install.sh codex` (and by default), tested by workflow
+  `9. Codex`, by `5. Installer` and inside the emulated Core 2 VM (`6. Whole system`, `tests` = `codex`).
+  Codex is open source but is not rebuilt here: upstream fixed the AVX-in-OpenSSL regression of 0.176/0.177 in
+  0.176.1/0.177.1 (musl bundles built with `-march=x86-64`), so the installer takes the same official musl
+  package its own installer fetches, checks its SHA-256 sums, probes a real start-up (`codex exec`, which
+  initialises OpenSSL) and turns its update checks off. If a future release regresses, it falls back to QEMU.
+  Like Claude Code, there is no release in this repo for it: the installer always takes the newest upstream.
+
 ## 2026-12-13
 
 - New: the **MongoDB** server (9.0.9), built by the new workflow `8. MongoDB`, installed with

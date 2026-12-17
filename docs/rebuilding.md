@@ -7,6 +7,9 @@ Run the workflows in order from the Actions tab with the new versions: `1. WebKi
 
 - MongoDB is separate from that chain: run `8. MongoDB` with the new version, then `6. Whole system` with
   `tests` = `mongodb`. If upstream moved one of the three places it patches, the patch step stops and says which.
+- Codex CLI is not rebuilt (see [How it works](how-it-works.md#codex-cli)): `install.sh` fetches the newest
+  official package at install time. Just re-run `9. Codex` (and `6. Whole system` with `tests` = `codex`) to
+  check a new upstream release still starts on the emulated CPUs.
 - `1. WebKit` is only needed when the Bun release pins a new WebKit commit (1.4.5 uses the same one as 1.4.4).
 - GitHub's "latest release" of opencode points at the 1.x line; look at the release list for the newest 2.x.
 - `3. Apps` never replaces a release that already exists (anything that pins its checksum would break). An input left empty

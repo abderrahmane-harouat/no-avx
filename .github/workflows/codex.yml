@@ -92,6 +92,7 @@ jobs:
             grep -q 'codex-cli' <<<"$LAST_OUT" || { echo "::error::[$cpu] no version in codex --version"; bad=1; }
             # --version exits before OpenSSL is initialised, which is where 0.176/0.177 crashed: `codex exec`
             # in an empty CODEX_HOME must get as far as "Not logged in" (exit 1) on every model.
+            mkdir -p "$RUNNER_TEMP/home-exec-$cpu" # Codex refuses a CODEX_HOME that does not exist
             qrun "$cpu" 1 /usr/bin/env CODEX_HOME="$RUNNER_TEMP/home-exec-$cpu" "$C/bin/codex" \
               -c check_for_update_on_startup=false -c features.daemon_auto_start=false exec --skip-git-repo-check smoke
             grep -qi 'not logged in' <<<"$LAST_OUT" || { echo "::error::[$cpu] codex exec did not reach the login check"; bad=1; }
@@ -103,7 +104,11 @@ jobs:
             qrun "$cpu" ok "$C/codex-path/rg" hello "$RUNNER_TEMP/rg.txt"
             grep -q 'hello legacy cpu' <<<"$LAST_OUT" || { echo "::error::[$cpu] rg did not find the test line"; bad=1; }
             qrun "$cpu" ok "$C/codex-resources/bwrap" --version
-            qrun "$cpu" ok "$C/codex-resources/bwrap" --unshare-user --unshare-net --ro-bind / / -- /bin/echo bwrap-ok
+            # No --unshare-net here: bringing up loopback in a fresh netns needs netlink route setup that
+            # qemu-user does not translate, which says nothing about the CPU. (Natively, with user namespaces
+            # enabled, the sysctl step above runs bwrap with --unshare-net; `codex sandbox` above covers the
+            # sandbox path Codex itself uses.)
+            qrun "$cpu" ok "$C/codex-resources/bwrap" --unshare-user --ro-bind / / -- /bin/echo bwrap-ok
             grep -q 'bwrap-ok' <<<"$LAST_OUT" || { echo "::error::[$cpu] bwrap did not run a command"; bad=1; }
             qrun "$cpu" ok "$C/bin/codex-code-mode-host" --help
             qrun "$cpu" ok "$C/bin/codex-exec-server" --version

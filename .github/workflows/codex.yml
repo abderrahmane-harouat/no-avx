@@ -104,12 +104,11 @@ jobs:
             qrun "$cpu" ok "$C/codex-path/rg" hello "$RUNNER_TEMP/rg.txt"
             grep -q 'hello legacy cpu' <<<"$LAST_OUT" || { echo "::error::[$cpu] rg did not find the test line"; bad=1; }
             qrun "$cpu" ok "$C/codex-resources/bwrap" --version
-            # No --unshare-net here: bringing up loopback in a fresh netns needs netlink route setup that
-            # qemu-user does not translate, which says nothing about the CPU. (Natively, with user namespaces
-            # enabled, the sysctl step above runs bwrap with --unshare-net; `codex sandbox` above covers the
-            # sandbox path Codex itself uses.)
-            qrun "$cpu" ok "$C/codex-resources/bwrap" --unshare-user --ro-bind / / -- /bin/echo bwrap-ok
-            grep -q 'bwrap-ok' <<<"$LAST_OUT" || { echo "::error::[$cpu] bwrap did not run a command"; bad=1; }
+            # qemu-user cannot create user namespaces, so under emulation bwrap stops at "Creating new
+            # namespace failed" (its --version above already proves the binary starts on this CPU, and the
+            # sysctl step runs the same command natively). Accept that -- or bwrap-ok -- but never a SIGILL.
+            qrun "$cpu" no-sigill "$C/codex-resources/bwrap" --unshare-user --ro-bind / / -- /bin/echo bwrap-ok
+            grep -qE 'bwrap-ok|Creating new namespace failed' <<<"$LAST_OUT" || { echo "::error::[$cpu] bwrap neither ran a command nor reported the namespace limit"; bad=1; }
             qrun "$cpu" ok "$C/bin/codex-code-mode-host" --help
             qrun "$cpu" ok "$C/bin/codex-exec-server" --version
             LD_LIBRARY_PATH="$C/codex-resources/voice/lib" qrun "$cpu" no-sigill \

@@ -48,47 +48,55 @@ jobs:
           ls -la "$RUNNER_TEMP/codex" "$RUNNER_TEMP/codex/bin" "$RUNNER_TEMP/codex/codex-path" "$RUNNER_TEMP/codex/codex-resources"
           cat "$RUNNER_TEMP/codex/codex-package.json"
           sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user gdb binutils strace >/dev/null
+      - name: User namespaces and bubblewrap on the runner
+        continue-on-error: true
+        run: |
+          set +e
+          id
+          unshare -Ur true; echo "unshare -Ur exit $?"
+          sysctl kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns 2>&1
+          C="$RUNNER_TEMP/codex"
+          "$C/codex-resources/bwrap" --version
+          "$C/codex-resources/bwrap" --unshare-user --ro-bind / / -- /bin/echo bwrap-userns-ok; echo "bwrap userns exit $?"
+          "$C/codex-resources/bwrap" --unshare-user --unshare-net --ro-bind / / -- /bin/echo bwrap-netns-ok; echo "bwrap netns exit $?"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>&1
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 2>&1
+          unshare -Ur true; echo "unshare -Ur after sysctl exit $?"
+          "$C/codex-resources/bwrap" --unshare-user --unshare-net --ro-bind / / -- /bin/echo bwrap-netns-after-ok; echo "bwrap netns after exit $?"
       - name: Basic native checks
         continue-on-error: true
         run: |
-          set -uo pipefail
+          set +e
           export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
           C="$RUNNER_TEMP/codex"
-          run() { echo "--- $*"; timeout 120 "$@" 2>&1 | tail -25; echo "exit ${PIPESTATUS[0]}"; }
+          run() { echo "--- $*"; timeout 120 "$@" >"$RUNNER_TEMP/run.out" 2>&1; local rc=$?; tail -25 "$RUNNER_TEMP/run.out"; echo "exit $rc"; }
           run "$C/bin/codex" --version
           run "$C/bin/codex" --help
           run "$C/bin/codex" features list
           run "$C/bin/codex" doctor --summary --no-color --ascii
+          run "$C/bin/codex" login status
+          run "$C/bin/codex" exec --help
+          run "$C/bin/codex" app-server --help
           run "$C/bin/codex" sandbox --help
           run "$C/bin/codex" sandbox -- /bin/sh -c 'echo sandbox-ok'
           run "$C/codex-path/rg" --version
+          run "$C/codex-path/rg" legacy "$C/codex-package.json"
           run "$C/codex-resources/bwrap" --version
-          run "$C/codex-resources/bwrap" --bind / / -- /bin/echo bwrap-ok
+          run "$C/codex-resources/bwrap" --unshare-user --ro-bind / / -- /bin/echo bwrap-ok
           run "$C/bin/codex-code-mode-host" --help
-          run "$C/bin/codex-code-mode-host" --version
           run "$C/bin/codex-exec-server" --version
           run "$C/bin/codex-exec-server" --help
+          ln -sf "$C/bin/codex" "$RUNNER_TEMP/codex-linux-sandbox"
+          run "$RUNNER_TEMP/codex-linux-sandbox" --help
           echo '--- voice-host ldd'; ldd "$C/codex-resources/voice/bin/codex-voice-host" 2>&1 | head -20
-          LD_LIBRARY_PATH="$C/codex-resources/voice/lib" run "$C/codex-resources/voice/bin/codex-voice-host" --version
           LD_LIBRARY_PATH="$C/codex-resources/voice/lib" run "$C/codex-resources/voice/bin/codex-voice-host" --help
-      - name: Version on emulated CPUs
+      - name: Version and helper programs on emulated CPUs
         continue-on-error: true
         run: |
-          set -uo pipefail
-          export HOME="$RUNNER_TEMP/home"
-          c="$RUNNER_TEMP/codex/bin/codex"
-          for cpu in Conroe Penryn Nehalem Westmere SandyBridge Opteron_G2 floor max; do
-            model=$cpu
-            [ "$cpu" = floor ] && model="qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-popcnt,-abm,-sse4a,-monitor,+cx16,+lahf-lm"
-            rc=0; out=$(timeout 240 qemu-x86_64 -cpu "$model" "$c" --version 2>&1) || rc=$?
-            echo "[$cpu] exit $rc: $(printf '%s' "$out" | tail -3 | tr '\n' ' ' | cut -c1-200)"
-          done
-      - name: Main CLI and helpers on Conroe / Opteron_G2 / floor
-        continue-on-error: true
-        run: |
-          set -uo pipefail
+          set +e
           export HOME="$RUNNER_TEMP/home"
           C="$RUNNER_TEMP/codex"
+          ln -sf "$C/bin/codex" "$RUNNER_TEMP/codex-linux-sandbox"
           printf 'hello legacy cpu\nsecond line\n' > "$RUNNER_TEMP/rg.txt"
           qrun() { # qrun <cpu> <program> [args...]
             local cpu=$1; shift
@@ -96,52 +104,83 @@ jobs:
             [ "$cpu" = floor ] && model="qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-popcnt,-abm,-sse4a,-monitor,+cx16,+lahf-lm"
             local rc=0 out
             out=$(timeout 300 qemu-x86_64 -cpu "$model" "$@" 2>&1) || rc=$?
-            echo "[$cpu] $(basename "$1") ${*:2} -> exit $rc"
-            printf '%s\n' "$out" | tail -6 | cut -c1-220
+            echo "[$cpu] $(basename "$1") -> exit $rc: $(printf '%s' "$out" | tail -2 | tr '\n' ' ' | cut -c1-180)"
+            return 0
           }
+          for cpu in Conroe Penryn Nehalem Westmere SandyBridge Opteron_G2 floor max; do
+            qrun "$cpu" "$C/bin/codex" --version
+          done
           for cpu in Conroe Opteron_G2 floor; do
             qrun "$cpu" "$C/bin/codex" features list
             qrun "$cpu" "$C/bin/codex" doctor --summary --no-color --ascii
+            qrun "$cpu" "$C/bin/codex" login status
+            qrun "$cpu" "$C/bin/codex" sandbox --help
             qrun "$cpu" "$C/bin/codex" sandbox -- /bin/sh -c 'echo sandbox-ok'
+            qrun "$cpu" "$RUNNER_TEMP/codex-linux-sandbox" --help
             qrun "$cpu" "$C/codex-path/rg" --version
             qrun "$cpu" "$C/codex-path/rg" hello "$RUNNER_TEMP/rg.txt"
             qrun "$cpu" "$C/codex-resources/bwrap" --version
-            qrun "$cpu" "$C/codex-resources/bwrap" --bind / / -- /bin/echo bwrap-ok
-            qrun "$cpu" "$C/bin/codex-code-mode-host" --version
+            qrun "$cpu" "$C/codex-resources/bwrap" --unshare-user --ro-bind / / -- /bin/echo bwrap-ok
             qrun "$cpu" "$C/bin/codex-code-mode-host" --help
             qrun "$cpu" "$C/bin/codex-exec-server" --version
             qrun "$cpu" "$C/bin/codex-exec-server" --help
-            LD_LIBRARY_PATH="$C/codex-resources/voice/lib" qrun "$cpu" "$C/codex-resources/voice/bin/codex-voice-host" --version
+            LD_LIBRARY_PATH="$C/codex-resources/voice/lib" qrun "$cpu" "$C/codex-resources/voice/bin/codex-voice-host" --help
           done
-      - name: Trace programs started by codex sandbox under QEMU (Conroe)
+      - name: Full-screen interface under QEMU (Conroe, Opteron_G2, floor)
         continue-on-error: true
         run: |
-          set -uo pipefail
-          export HOME="$RUNNER_TEMP/home"
-          c="$RUNNER_TEMP/codex/bin/codex"
-          log="$RUNNER_TEMP/exec.log"
-          rc=0
-          timeout 300 strace -f -e trace=execve,execveat -o "$log" \
-            qemu-x86_64 -cpu Conroe "$c" sandbox -- /bin/sh -c 'echo traced' >"$RUNNER_TEMP/exec.out" 2>&1 || rc=$?
-          echo "exit $rc"
-          cat "$RUNNER_TEMP/exec.out" | tail -10
-          grep -E 'execve(at)?\(' "$log" | grep -v ENOENT | sed -E 's/^[0-9]+ +//' | cut -c1-260 | head -40
-      - name: TUI probe under QEMU (Conroe)
-        continue-on-error: true
-        run: |
-          set -uo pipefail
+          set +e
           export HOME="$RUNNER_TEMP/home"
           mkdir -p "$RUNNER_TEMP/proj" && cd "$RUNNER_TEMP/proj"
-          bash legacy/ci/tui-probe.sh Conroe 30 "$RUNNER_TEMP/codex/bin/codex" --no-daemon -c check_for_update_on_startup=false
-      - name: Where does it fault on a Core 2?
+          for cpu in Conroe Opteron_G2 floor; do
+            echo "=== TUI on $cpu"
+            timeout 180 bash "$GITHUB_WORKSPACE/legacy/ci/tui-probe.sh" "$cpu" 60 \
+              "$RUNNER_TEMP/codex/bin/codex" --no-daemon -c check_for_update_on_startup=false
+            echo "TUI $cpu exit $?"
+          done
+      - name: Full-screen interface with the default background server (Conroe, floor)
         continue-on-error: true
         run: |
-          set -uo pipefail
-          export HOME="$RUNNER_TEMP/home"
+          set +e
+          export HOME="$RUNNER_TEMP/home-tui" && mkdir -p "$HOME" "$RUNNER_TEMP/proj2" && cd "$RUNNER_TEMP/proj2"
+          for cpu in Conroe floor; do
+            echo "=== default TUI on $cpu"
+            timeout 180 bash "$GITHUB_WORKSPACE/legacy/ci/tui-probe.sh" "$cpu" 60 \
+              "$RUNNER_TEMP/codex/bin/codex"
+            echo "default TUI $cpu exit $?"
+          done
+      - name: Trace programs started by codex sandbox and default TUI (Conroe)
+        continue-on-error: true
+        run: |
+          set +e
+          export HOME="$RUNNER_TEMP/home-trace" && mkdir -p "$HOME" "$RUNNER_TEMP/proj3" && cd "$RUNNER_TEMP/proj3"
           c="$RUNNER_TEMP/codex/bin/codex"
-          qemu-x86_64 -cpu Conroe -g 1234 "$c" --version &
-          sleep 5
-          timeout 300 gdb -q -batch -ex 'target remote :1234' -ex 'handle SIGSEGV nostop noprint pass' \
-            -ex 'handle SIGUSR1 nostop noprint pass' -ex 'handle SIGUSR2 nostop noprint pass' \
-            -ex 'handle SIGBUS nostop noprint pass' -ex 'continue' -ex 'info registers rip' -ex 'x/6i $pc' "$c" 2>&1 | tail -12
-          kill %1 2>/dev/null || true
+          log="$RUNNER_TEMP/exec-sandbox.log"
+          timeout 300 strace -f -e trace=execve,execveat -o "$log" \
+            qemu-x86_64 -cpu Conroe "$c" sandbox -- /bin/sh -c 'echo traced' >"$RUNNER_TEMP/exec.out" 2>&1
+          echo "sandbox exit $?"
+          tail -5 "$RUNNER_TEMP/exec.out"
+          grep -E 'execve(at)?\(' "$log" | grep -v ENOENT | sed -E 's/^[0-9]+ +//' | cut -c1-260 | head -30
+          log2="$RUNNER_TEMP/exec-tui.log"
+          timeout 60 strace -f -e trace=execve,execveat -o "$log2" \
+            script -qefc "stty cols 120 rows 40; exec qemu-x86_64 -cpu Conroe $c" /dev/null \
+            >"$RUNNER_TEMP/tui-trace.out" 2>&1 < <(sleep 90)
+          echo "tui exit $?"
+          grep -E 'execve(at)?\(' "$log2" | grep -v ENOENT | sed -E 's/^[0-9]+ +//' | cut -c1-260 | sort | uniq -c | sort -rn | head -30
+          echo '--- tui output tail'; tr -d '\033' <"$RUNNER_TEMP/tui-trace.out" | sed 's/\[[0-9;?]*[a-zA-Z]//g' | tr -s ' \n' | tail -c 1200; echo
+      - name: Trace sandbox with user namespaces enabled (floor)
+        continue-on-error: true
+        run: |
+          set +e
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null
+          sudo sysctl -w kernel.unprivileged_userns_clone=1 2>/dev/null
+          export HOME="$RUNNER_TEMP/home-sb" && mkdir -p "$HOME"
+          c="$RUNNER_TEMP/codex/bin/codex"
+          echo '--- native sandbox'
+          timeout 120 "$c" sandbox -- /bin/sh -c 'echo native-sandbox-ok' 2>&1; echo "exit $?"
+          echo '--- floor sandbox'
+          timeout 120 qemu-x86_64 -cpu floor "$c" sandbox -- /bin/sh -c 'echo floor-sandbox-ok' 2>&1; echo "exit $?"
+          echo '--- floor sandbox with network access'
+          timeout 120 qemu-x86_64 -cpu floor "$c" -c sandbox_workspace_write.network_access=true sandbox -- /bin/sh -c 'echo floor-sandbox-net-ok' 2>&1; echo "exit $?"
+          echo '--- floor legacy landlock'
+          timeout 120 qemu-x86_64 -cpu floor "$c" -c features.use_legacy_landlock=true sandbox -- /bin/sh -c 'echo floor-landlock-ok' 2>&1; echo "exit $?"

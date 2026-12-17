@@ -92,7 +92,7 @@ codex_tests() {
   check "codex --version" timeout 300 codex --version
   check "codex wrapper turns updates off" bash -c 'grep -q "check_for_update_on_startup=false -c features.daemon_auto_start=false" "$HOME/.local/bin/codex" && ! grep -q qemu-x86_64 "$HOME/.local/bin/codex"'
   check "codex daemon settings keep auto-update off" python3 -c 'import json, os, sys; d = json.load(open(os.path.expanduser("~/.codex/app-server-daemon/settings.json"))); sys.exit(0 if d["updater"]["autoUpdateEnabled"] is False else 1)'
-  check "codex features list has daemon_auto_start off" bash -c 'set -o pipefail; timeout 600 codex features list | tee /tmp/codex-features.txt | grep -Eq "^daemon_auto_start[[:space:]]+stable[[:space:]]+false$"'
+  check "codex features list has daemon_auto_start off" bash -c 'timeout 600 codex features list > /tmp/codex-features.txt && grep -Eq "^daemon_auto_start[[:space:]]+stable[[:space:]]+false$" /tmp/codex-features.txt'
   cat >/tmp/codex-check-doctor.py <<'PY'
 import json
 with open("/tmp/codex-doctor.json") as f:
@@ -104,6 +104,10 @@ PY
   check "codex doctor --json" bash -c 'rc=0; timeout 900 codex doctor --json >/tmp/codex-doctor.json 2>/tmp/codex-doctor.err || rc=$?; echo "doctor exit $rc"; [ $rc -eq 0 ] || [ $rc -eq 1 ] || exit $rc; python3 /tmp/codex-check-doctor.py'
 
   step "codex: sandbox and bundled helper programs"
+  # Ubuntu 24.04's kernel policy (apparmor_restrict_unprivileged_userns) blocks bubblewrap's netns loopback
+  # setup ("Failed RTM_NEWADDR") for unlabelled binaries -- a distro policy, not a CPU issue, and the same one
+  # workflow 9 relaxes on the runner. This VM only exists to test instructions, so relax it here.
+  sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 >/dev/null 2>&1 || true
   helper="$HOME/.local/share/legacy-cpu-agents/codex"
   check "bundled ripgrep --version" timeout 300 "$helper/codex-path/rg" --version
   check "bundled ripgrep searches" bash -c 'printf "hello legacy cpu\nsecond line\n" >/tmp/codex-rg.txt; "$HOME/.local/share/legacy-cpu-agents/codex/codex-path/rg" "legacy cpu" /tmp/codex-rg.txt'
@@ -111,7 +115,7 @@ PY
   check "codex-code-mode-host --help" timeout 300 "$helper/bin/codex-code-mode-host" --help
   check "codex-exec-server --version" timeout 300 "$helper/bin/codex-exec-server" --version
   check "codex-voice-host starts" bash -c 'rc=0; LD_LIBRARY_PATH="$HOME/.local/share/legacy-cpu-agents/codex/codex-resources/voice/lib" timeout 300 "$HOME/.local/share/legacy-cpu-agents/codex/codex-resources/voice/bin/codex-voice-host" --help >/tmp/codex-voice.out 2>&1 || rc=$?; [ $rc -ne 132 ] && ! grep -qE "Illegal instruction|SIGILL|panic\(" /tmp/codex-voice.out'
-  check "codex sandbox runs a command" bash -c 'set -o pipefail; timeout 900 codex sandbox -- /bin/sh -c "echo codex-sandbox-ok" | tee /tmp/codex-sandbox.out | grep -q codex-sandbox-ok'
+  check "codex sandbox runs a command" bash -c 'timeout 900 codex sandbox -- /bin/sh -c "echo codex-sandbox-ok" > /tmp/codex-sandbox.out 2>&1; rc=$?; cat /tmp/codex-sandbox.out; [ $rc -eq 0 ] && grep -q codex-sandbox-ok /tmp/codex-sandbox.out'
 
   step "codex: full-screen interface"
   mkdir -p "$HOME/proj-codex" && cd "$HOME/proj-codex" || exit 1

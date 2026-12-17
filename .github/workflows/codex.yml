@@ -231,7 +231,7 @@ jobs:
             return $rc
           }
           echo "=== full-screen interface, as installed"
-          trace "$RUNNER_TEMP/exec-tui.log" 75 "$bin"; tui_rc=$?
+          tui_rc=0; trace "$RUNNER_TEMP/exec-tui.log" 75 "$bin" || tui_rc=$? # 124 = killed by trace's own timeout, expected; bash -e must not abort here
           echo "--- TUI output tail:"
           sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g' "$RUNNER_TEMP/exec-tui.log.out" | tr -s '\r' '\n' | grep -a . | tail -20 | cut -c1-200 || true
           [ $tui_rc -eq 124 ] || [ $tui_rc -eq 0 ] || { echo "::error::the installed TUI exited early ($tui_rc)"; exit 1; }
@@ -255,8 +255,9 @@ jobs:
             exit 1
           fi
           echo "=== sandbox, as installed"
-          timeout 300 strace -f -s 512 -e trace=execve,execveat -o "$RUNNER_TEMP/exec-sandbox.log" \
-            "$bin" sandbox -- /bin/sh -c 'echo traced-sandbox-ok' >"$RUNNER_TEMP/exec-sandbox.out" 2>&1
+          src=0; timeout 300 strace -f -s 512 -e trace=execve,execveat -o "$RUNNER_TEMP/exec-sandbox.log" \
+            "$bin" sandbox -- /bin/sh -c 'echo traced-sandbox-ok' >"$RUNNER_TEMP/exec-sandbox.out" 2>&1 || src=$?
+          echo "sandbox exit $src"
           cat "$RUNNER_TEMP/exec-sandbox.out"
           grep -q 'traced-sandbox-ok' "$RUNNER_TEMP/exec-sandbox.out" || { echo "::error::sandbox did not run the command"; exit 1; }
           grep -E 'execve(at)?\(' "$RUNNER_TEMP/exec-sandbox.log" | grep -v ENOENT | sed -E 's/^[0-9]+ +//' | cut -c1-220 | head -20

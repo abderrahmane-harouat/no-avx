@@ -1,0 +1,147 @@
+name: 9. Codex on legacy CPUs
+
+# Probe: run the official Codex CLI package on emulated old CPUs and its helper programs, to see which
+# instructions are runtime-dispatched and whether a QEMU fallback is needed.
+on:
+  push:
+    paths: [.github/workflows/codex.yml]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Codex release (e.g. rust-v0.178.0; empty = latest stable)"
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: legacy
+      - name: Download the official Codex package
+        run: |
+          set -euo pipefail
+          v="${{ inputs.version }}"
+          if [ -z "$v" ]; then
+            v=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              'https://api.github.com/repos/openai/codex/releases?per_page=100' |
+              jq -r '.[] | select(.prerelease|not) | .tag_name' |
+              grep -E '^rust-v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          fi
+          case "$v" in rust-v*) ;; *) v="rust-v$v" ;; esac
+          echo "CODEX_TAG=$v" >> "$GITHUB_ENV"
+          echo "Using Codex release $v"
+          base="https://github.com/openai/codex/releases/download/$v"
+          curl -fsSL -o "$RUNNER_TEMP/codex-package.tar.gz" "$base/codex-package-x86_64-unknown-linux-musl.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/codex-package_SHA256SUMS" "$base/codex-package_SHA256SUMS"
+          (cd "$RUNNER_TEMP" && grep ' codex-package-x86_64-unknown-linux-musl.tar.gz$' codex-package_SHA256SUMS | sha256sum -c -)
+          mkdir -p "$RUNNER_TEMP/codex"
+          tar -xzf "$RUNNER_TEMP/codex-package.tar.gz" -C "$RUNNER_TEMP/codex"
+          chmod 0755 "$RUNNER_TEMP/codex/bin/"* "$RUNNER_TEMP/codex/codex-path/rg" \
+            "$RUNNER_TEMP/codex/codex-resources/bwrap" "$RUNNER_TEMP/codex/codex-resources/voice/bin/codex-voice-host"
+          ls -la "$RUNNER_TEMP/codex" "$RUNNER_TEMP/codex/bin" "$RUNNER_TEMP/codex/codex-path" "$RUNNER_TEMP/codex/codex-resources"
+          cat "$RUNNER_TEMP/codex/codex-package.json"
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user gdb binutils strace >/dev/null
+      - name: Basic native checks
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          export HOME="$RUNNER_TEMP/home" && mkdir -p "$HOME"
+          C="$RUNNER_TEMP/codex"
+          run() { echo "--- $*"; timeout 120 "$@" 2>&1 | tail -25; echo "exit ${PIPESTATUS[0]}"; }
+          run "$C/bin/codex" --version
+          run "$C/bin/codex" --help
+          run "$C/bin/codex" features list
+          run "$C/bin/codex" doctor --summary --no-color --ascii
+          run "$C/bin/codex" sandbox --help
+          run "$C/bin/codex" sandbox -- /bin/sh -c 'echo sandbox-ok'
+          run "$C/codex-path/rg" --version
+          run "$C/codex-resources/bwrap" --version
+          run "$C/codex-resources/bwrap" --bind / / -- /bin/echo bwrap-ok
+          run "$C/bin/codex-code-mode-host" --help
+          run "$C/bin/codex-code-mode-host" --version
+          run "$C/bin/codex-exec-server" --version
+          run "$C/bin/codex-exec-server" --help
+          echo '--- voice-host ldd'; ldd "$C/codex-resources/voice/bin/codex-voice-host" 2>&1 | head -20
+          LD_LIBRARY_PATH="$C/codex-resources/voice/lib" run "$C/codex-resources/voice/bin/codex-voice-host" --version
+          LD_LIBRARY_PATH="$C/codex-resources/voice/lib" run "$C/codex-resources/voice/bin/codex-voice-host" --help
+      - name: Version on emulated CPUs
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          export HOME="$RUNNER_TEMP/home"
+          c="$RUNNER_TEMP/codex/bin/codex"
+          for cpu in Conroe Penryn Nehalem Westmere SandyBridge Opteron_G2 floor max; do
+            model=$cpu
+            [ "$cpu" = floor ] && model="qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-popcnt,-abm,-sse4a,-monitor,+cx16,+lahf-lm"
+            rc=0; out=$(timeout 240 qemu-x86_64 -cpu "$model" "$c" --version 2>&1) || rc=$?
+            echo "[$cpu] exit $rc: $(printf '%s' "$out" | tail -3 | tr '\n' ' ' | cut -c1-200)"
+          done
+      - name: Main CLI and helpers on Conroe / Opteron_G2 / floor
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          export HOME="$RUNNER_TEMP/home"
+          C="$RUNNER_TEMP/codex"
+          printf 'hello legacy cpu\nsecond line\n' > "$RUNNER_TEMP/rg.txt"
+          qrun() { # qrun <cpu> <program> [args...]
+            local cpu=$1; shift
+            local model=$cpu
+            [ "$cpu" = floor ] && model="qemu64,-sse3,-ssse3,-sse4.1,-sse4.2,-popcnt,-abm,-sse4a,-monitor,+cx16,+lahf-lm"
+            local rc=0 out
+            out=$(timeout 300 qemu-x86_64 -cpu "$model" "$@" 2>&1) || rc=$?
+            echo "[$cpu] $(basename "$1") ${*:2} -> exit $rc"
+            printf '%s\n' "$out" | tail -6 | cut -c1-220
+          }
+          for cpu in Conroe Opteron_G2 floor; do
+            qrun "$cpu" "$C/bin/codex" features list
+            qrun "$cpu" "$C/bin/codex" doctor --summary --no-color --ascii
+            qrun "$cpu" "$C/bin/codex" sandbox -- /bin/sh -c 'echo sandbox-ok'
+            qrun "$cpu" "$C/codex-path/rg" --version
+            qrun "$cpu" "$C/codex-path/rg" hello "$RUNNER_TEMP/rg.txt"
+            qrun "$cpu" "$C/codex-resources/bwrap" --version
+            qrun "$cpu" "$C/codex-resources/bwrap" --bind / / -- /bin/echo bwrap-ok
+            qrun "$cpu" "$C/bin/codex-code-mode-host" --version
+            qrun "$cpu" "$C/bin/codex-code-mode-host" --help
+            qrun "$cpu" "$C/bin/codex-exec-server" --version
+            qrun "$cpu" "$C/bin/codex-exec-server" --help
+            LD_LIBRARY_PATH="$C/codex-resources/voice/lib" qrun "$cpu" "$C/codex-resources/voice/bin/codex-voice-host" --version
+          done
+      - name: Trace programs started by codex sandbox under QEMU (Conroe)
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          export HOME="$RUNNER_TEMP/home"
+          c="$RUNNER_TEMP/codex/bin/codex"
+          log="$RUNNER_TEMP/exec.log"
+          rc=0
+          timeout 300 strace -f -e trace=execve,execveat -o "$log" \
+            qemu-x86_64 -cpu Conroe "$c" sandbox -- /bin/sh -c 'echo traced' >"$RUNNER_TEMP/exec.out" 2>&1 || rc=$?
+          echo "exit $rc"
+          cat "$RUNNER_TEMP/exec.out" | tail -10
+          grep -E 'execve(at)?\(' "$log" | grep -v ENOENT | sed -E 's/^[0-9]+ +//' | cut -c1-260 | head -40
+      - name: TUI probe under QEMU (Conroe)
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          export HOME="$RUNNER_TEMP/home"
+          mkdir -p "$RUNNER_TEMP/proj" && cd "$RUNNER_TEMP/proj"
+          bash legacy/ci/tui-probe.sh Conroe 30 "$RUNNER_TEMP/codex/bin/codex" --no-daemon -c check_for_update_on_startup=false
+      - name: Where does it fault on a Core 2?
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          export HOME="$RUNNER_TEMP/home"
+          c="$RUNNER_TEMP/codex/bin/codex"
+          qemu-x86_64 -cpu Conroe -g 1234 "$c" --version &
+          sleep 5
+          timeout 300 gdb -q -batch -ex 'target remote :1234' -ex 'handle SIGSEGV nostop noprint pass' \
+            -ex 'handle SIGUSR1 nostop noprint pass' -ex 'handle SIGUSR2 nostop noprint pass' \
+            -ex 'handle SIGBUS nostop noprint pass' -ex 'continue' -ex 'info registers rip' -ex 'x/6i $pc' "$c" 2>&1 | tail -12
+          kill %1 2>/dev/null || true

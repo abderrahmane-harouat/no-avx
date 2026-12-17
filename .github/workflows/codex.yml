@@ -150,7 +150,8 @@ jobs:
           jq -e '.updater.autoUpdateEnabled == false and .updater.updateIntervalMinutes == 120 and .remoteControlEnabled == false and .shutdownGraceSeconds == 30 and .futureSetting.kept == true' \
             "$HOME/.codex/app-server-daemon/settings.json"
           "$wrap" --version
-          "$wrap" features list | tee "$RUNNER_TEMP/features-native.txt" | grep -Eq '^daemon_auto_start[[:space:]]+stable[[:space:]]+false$'
+          "$wrap" features list > "$RUNNER_TEMP/features-native.txt" # write first: grep -q closing the pipe makes codex panic on Broken pipe
+          grep -Eq '^daemon_auto_start[[:space:]]+stable[[:space:]]+false$' "$RUNNER_TEMP/features-native.txt"
           rc=0; timeout 300 "$wrap" doctor --json > "$RUNNER_TEMP/doctor-native.json" 2>"$RUNNER_TEMP/doctor-native.err" || rc=$?
           echo "doctor exit $rc (1 is expected without credentials)"
           jq -e '.checks["updates.status"].details["check for update on startup"] == "false"' "$RUNNER_TEMP/doctor-native.json"
@@ -205,7 +206,8 @@ jobs:
           grep -qF "exec qemu-x86_64 -cpu max \"$LEGACY_SHARE_DIR/codex/bin/codex\" -c check_for_update_on_startup=false -c features.daemon_auto_start=false \"\$@\"" "$wrap"
           jq -e '.updater.autoUpdateEnabled == false' "$HOME/.codex/app-server-daemon/settings.json"
           "$wrap" --version
-          "$wrap" features list | tee "$RUNNER_TEMP/features-qemu.txt" | grep -Eq '^daemon_auto_start[[:space:]]+stable[[:space:]]+false$'
+          "$wrap" features list > "$RUNNER_TEMP/features-qemu.txt" # write first: grep -q closing the pipe makes codex panic on Broken pipe
+          grep -Eq '^daemon_auto_start[[:space:]]+stable[[:space:]]+false$' "$RUNNER_TEMP/features-qemu.txt"
           timeout 300 "$wrap" sandbox -- /bin/sh -c 'echo qemu-wrapper-sandbox-ok' | tee "$RUNNER_TEMP/qemu-sandbox.out"
           grep -q 'qemu-wrapper-sandbox-ok' "$RUNNER_TEMP/qemu-sandbox.out"
           rc=0; timeout 600 "$wrap" doctor --json > "$RUNNER_TEMP/doctor-qemu.json" 2>"$RUNNER_TEMP/doctor-qemu.err" || rc=$?

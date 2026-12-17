@@ -103,7 +103,8 @@ jobs:
           grep -qF -- ' -c check_for_update_on_startup=false -c features.daemon_auto_start=false "$@"' "$wrap"
           ! grep -q 'qemu-x86_64' "$wrap"
           "$wrap" --version
-          "$wrap" features list | grep -Eq '^daemon_auto_start[[:space:]]+stable[[:space:]]+false$'
+          "$wrap" features list > "$RUNNER_TEMP/codex-features.txt" # write first: grep -q closing the pipe makes codex panic on Broken pipe
+          grep -Eq '^daemon_auto_start[[:space:]]+stable[[:space:]]+false$' "$RUNNER_TEMP/codex-features.txt"
           python3 -c 'import json, os; d = json.load(open(os.path.expanduser("~/.codex/app-server-daemon/settings.json"))); assert d["updater"]["autoUpdateEnabled"] is False'
           rc=0; timeout 300 "$wrap" doctor --json > "$RUNNER_TEMP/codex-doctor.json" 2>"$RUNNER_TEMP/codex-doctor.err" || rc=$?
           echo "doctor exit $rc (1 is expected without credentials)"

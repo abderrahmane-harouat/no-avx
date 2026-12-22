@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       bun_version:
-        description: "Bun release whose pinned WebKit to build (e.g. 1.4.5)"
+        description: "Bun release whose pinned WebKit to build (e.g. 1.5.0)"
         required: true
-        default: "1.4.5"
+        default: "1.5.0"
 
 permissions:
   contents: write
@@ -27,8 +27,9 @@ jobs:
       - name: Resolve the WebKit commit
         id: sha
         run: |
-          sha=$(curl -fsSL "https://raw.githubusercontent.com/oven-sh/bun/bun-v${{ inputs.bun_version }}/scripts/build/deps/webkit.ts" \
-            | sed -n 's/^export const WEBKIT_VERSION = "\([0-9a-f]*\)";/\1/p')
+          v=$(curl -fsSL "https://raw.githubusercontent.com/oven-sh/bun/bun-v${{ inputs.bun_version }}/scripts/build/deps/webkit.ts" \
+            | sed -n 's/^export const WEBKIT_VERSION = "\([^"]*\)";/\1/p')
+          sha=${v#autobuild-}
           test -n "$sha"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "WebKit $sha for Bun ${{ inputs.bun_version }}"

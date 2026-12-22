@@ -39,8 +39,8 @@ if [ "${STRESS:-0}" -gt 0 ]; then
   official=()
   if grep -qw avx2 /proc/cpuinfo; then
     mkdir -p "$old/official" && cd "$old/official" || exit 1
-    curl -fsSL https://github.com/anomalyco/opencode/releases/download/v2.4.2/opencode-linux-x64.tar.gz | tar -xz || true
-    curl -fsSL -o bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip && python3 -c "import zipfile;zipfile.ZipFile('bun.zip').extractall('.')" && chmod +x bun-linux-x64/bun
+    curl -fsSL https://github.com/anomalyco/opencode/releases/download/v2.6.7/opencode-linux-x64.tar.gz | tar -xz || true
+    curl -fsSL -o bun.zip https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-linux-x64.zip && python3 -c "import zipfile;zipfile.ZipFile('bun.zip').extractall('.')" && chmod +x bun-linux-x64/bun
     oc=$(find . -name opencode -type f | head -1)
     [ -n "$oc" ] && chmod +x "$oc" && official+=("$PWD/$oc")
     [ -x bun-linux-x64/bun ] && official+=("$PWD/bun-linux-x64/bun")

@@ -11,13 +11,13 @@ on:
       bun_version:
         description: "Legacy Bun release to build with (bun-v<version>-legacy)"
         required: true
-        default: "1.4.5"
+        default: "1.5.0"
       opencode_version:
         description: "opencode release (anomalyco/opencode tag v<version>, 1.x or 2.x); none to skip"
-        default: "2.5.1"
+        default: "2.6.7"
       cline_version:
         description: "Cline CLI release (cline/cline tag cli-v<version>); none to skip"
-        default: "3.0.76"
+        default: "3.0.77"
       tailwindcss_version:
         description: "Tailwind CSS release (tailwindlabs/tailwindcss tag v<version>, 4.x); none to skip"
         default: "4.3.5"
@@ -191,7 +191,7 @@ jobs:
             echo "patched $f"
           done
       # Cline's build refuses to run when its bundled license notices were written for another Bun version
-      # (3.0.76 ships them for Bun 1.4.2). Its own script rewrites them for the Bun that is running.
+      # (3.0.77 ships them for Bun 1.4.2). Its own script rewrites them for the Bun that is running.
       - name: Refresh the Bun license notices for this Bun
         working-directory: cline
         env:

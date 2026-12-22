@@ -1,5 +1,16 @@
 # Changes
 
+## 2026-12-22
+
+- Bun 1.4.5 → 1.5.0, opencode 2.5.1 → 2.6.7 (1.19.6 remains the newest 1.x) and Cline CLI 3.0.76 → 3.0.77.
+  Bun 1.5.0 pins a new WebKit (`autobuild-98ba5155…`), so workflow `1. WebKit` runs first; the workflows now
+  strip the `autobuild-` prefix Bun writes. The Bun patch is regenerated for 1.5.0: its libspng dependency is
+  gone (PNG is now Highway-dispatched in Bun's own source), and upstream's new `webkit.sha256` pin would reject
+  our legacy WebKit tarball, so the patch skips that pin when `BUN_WEBKIT_RELEASE_BASE` is set. The WebKit and
+  Cline patches apply unchanged; opencode 2.6.x keeps the same build script and models-snapshot step.
+- Antigravity probe workflow `4.` default 1.4.7 → 1.6.2 (the installer already took the newest release).
+- Tailwind CSS 4.3.5 and MongoDB 9.0.9 were still the newest upstream releases.
+
 ## 2026-12-17
 
 - Tested on a **real old PC**, not only on emulators: a physical Pentium Dual-Core E5700 (no

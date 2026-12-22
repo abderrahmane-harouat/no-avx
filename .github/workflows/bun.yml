@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       bun_version:
-        description: "Bun release to build (e.g. 1.4.5)"
+        description: "Bun release to build (e.g. 1.5.0)"
         required: true
-        default: "1.4.5"
+        default: "1.5.0"
 
 permissions:
   contents: write
@@ -44,7 +44,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          sha=$(sed -n 's/^export const WEBKIT_VERSION = "\([0-9a-f]*\)";/\1/p' bun/scripts/build/deps/webkit.ts)
+          v=$(sed -n 's/^export const WEBKIT_VERSION = "\([^"]*\)";/\1/p' bun/scripts/build/deps/webkit.ts)
+          sha=${v#autobuild-}
           gh release download "autobuild-$sha" -R "$GITHUB_REPOSITORY" -p toolchain-image.txt -D "$RUNNER_TEMP" || {
             echo "::error::No legacy WebKit release autobuild-$sha. Run workflow '1. WebKit' for Bun $VERSION first."; exit 1; }
           echo "image=$(cat "$RUNNER_TEMP/toolchain-image.txt")" >> "$GITHUB_OUTPUT"

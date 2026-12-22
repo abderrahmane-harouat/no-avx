@@ -95,7 +95,7 @@ jobs:
       - name: Where did it crash? (gdb backtrace under QEMU Conroe)
         if: failure()
         run: |
-          sudo apt-get install -y -qq gdb >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -y -qq gdb >/dev/null
           j="$RUNNER_TEMP/bun-webkit/bin/jsc"
           qemu-x86_64 -cpu Conroe -g 1235 "$j" legacy/ci/jit-smoke.js &
           sleep 5

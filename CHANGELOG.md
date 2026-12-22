@@ -6,8 +6,10 @@
   Bun 1.5.0 pins a new WebKit (`autobuild-98ba5155…`), so workflow `1. WebKit` runs first; the workflows now
   strip the `autobuild-` prefix Bun writes. The Bun patch is regenerated for 1.5.0: its libspng dependency is
   gone (PNG is now Highway-dispatched in Bun's own source), and upstream's new `webkit.sha256` pin would reject
-  our legacy WebKit tarball, so the patch skips that pin when `BUN_WEBKIT_RELEASE_BASE` is set. The WebKit and
-  Cline patches apply unchanged; opencode 2.6.x keeps the same build script and models-snapshot step.
+  our legacy WebKit tarball, so the patch skips that pin when `BUN_WEBKIT_RELEASE_BASE` is set. The WebKit
+  rounding patches needed one adaptation: upstream turned `supportsFloatingPointRounding()` into a
+  policy-feature query, so the Wasm patch now passes `m_proc.policy().targetFeatures`. The Cline patch applies
+  unchanged; opencode 2.6.x keeps the same build script and models-snapshot step.
 - Antigravity probe workflow `4.` default 1.4.7 → 1.6.2 (the installer already took the newest release).
 - Tailwind CSS 4.3.5 and MongoDB 9.0.9 were still the newest upstream releases.
 

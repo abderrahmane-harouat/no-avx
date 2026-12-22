@@ -1,48 +1,44 @@
-diff --git a/scripts/build/deps/libspng.ts b/scripts/build/deps/libspng.ts
-index 5f2853f9..8d8bc1eb 100644
---- a/scripts/build/deps/libspng.ts
-+++ b/scripts/build/deps/libspng.ts
-@@ -34,7 +34,8 @@ export const libspng: Dependency = {
-     defines: {
-       SPNG_STATIC: true,
-       // 4 = SSE4.1 defilter paths (pabsw/pblendvb); our x64 floor is nehalem. No-op on arm64 (NEON is auto-detected).
--      ...(cfg.x64 ? { SPNG_SSE: 4 } : {}),
-+      // bun-legacy: 1 = SSE2 only; the legacy x64 floor has no SSSE3/SSE4.1.
-+      ...(cfg.x64 ? { SPNG_SSE: 1 } : {}),
-     },
-     cflags: [`-I${depBuildDir(cfg, "zlib")}`],
-   }),
 diff --git a/scripts/build/deps/webkit.ts b/scripts/build/deps/webkit.ts
-index 4e2fd93d..a01f7a56 100644
+index 83ba3f54..c4672b3c 100644
 --- a/scripts/build/deps/webkit.ts
 +++ b/scripts/build/deps/webkit.ts
-@@ -80,7 +80,10 @@ function prebuiltUrl(cfg: Config): string {
+@@ -117,7 +117,10 @@ function prebuiltUrl(cfg: Config): string {
+   const os = cfg.windows ? "windows" : cfg.darwin ? "macos" : cfg.freebsd ? "freebsd" : "linux";
+   const arch = cfg.arm64 ? "arm64" : "amd64";
    const name = `bun-webkit-${os}-${arch}${prebuiltSuffix(cfg)}`;
-   const version = cfg.webkitVersion;
-   const tag = version.startsWith("autobuild-") ? version : `autobuild-${version}`;
--  return `https://github.com/oven-sh/WebKit/releases/download/${tag}/${name}.tar.gz`;
+-  return `https://github.com/oven-sh/WebKit/releases/download/${webkitReleaseTag(cfg.webkitVersion)}/${name}.tar.gz`;
 +  // bun-legacy: the WebKit release built at the legacy x86-64 floor, e.g.
 +  // BUN_WEBKIT_RELEASE_BASE=https://github.com/<owner>/<repo>/releases/download
 +  const base = process.env.BUN_WEBKIT_RELEASE_BASE ?? "https://github.com/oven-sh/WebKit/releases/download";
-+  return `${base}/${tag}/${name}.tar.gz`;
++  return `${base}/${webkitReleaseTag(cfg.webkitVersion)}/${name}.tar.gz`;
  }
  
- /**
-@@ -108,7 +111,8 @@ function prebuiltDestDir(cfg: Config): string {
+ /** Name prefix shared by every prebuilt extraction dir of one WebKit version, across targets and variants. */
+@@ -148,7 +151,8 @@ function prebuiltDestDir(cfg: Config): string {
              ? "-android"
              : "";
    const archKey = cfg.arm64 ? "-arm64" : "";
--  return resolve(cfg.cacheDir, `webkit-${version16}${osKey}${archKey}${prebuiltSuffix(cfg)}`);
+-  return resolve(cfg.cacheDir, `${prebuiltDirPrefix(cfg.webkitVersion)}${osKey}${archKey}${prebuiltSuffix(cfg)}`);
 +  const legacyKey = process.env.BUN_WEBKIT_RELEASE_BASE ? "-legacy" : "";
-+  return resolve(cfg.cacheDir, `webkit-${version16}${osKey}${archKey}${prebuiltSuffix(cfg)}${legacyKey}`);
++  return resolve(cfg.cacheDir, `${prebuiltDirPrefix(cfg.webkitVersion)}${osKey}${archKey}${prebuiltSuffix(cfg)}${legacyKey}`);
  }
  
  // ───────────────────────────────────────────────────────────────────────────
+@@ -2236,7 +2240,8 @@ export const webkit: Dependency = {
+         contentsDecideGraph: true,
+       };
+       // Nothing pins what `--webkit-version` asks for.
+-      if (webkitReleaseTag(cfg.webkitVersion) === webkitReleaseTag(WEBKIT_VERSION)) {
++      // bun-legacy: upstream's webkit.sha256 pins only upstream's own tarballs; ours (above) differ by design.
++      if (webkitReleaseTag(cfg.webkitVersion) === webkitReleaseTag(WEBKIT_VERSION) && !process.env.BUN_WEBKIT_RELEASE_BASE) {
+         src.sha256sums = webkitSha256Sums;
+       }
+       // macOS: bundled ICU headers conflict with system ICU.
 diff --git a/scripts/build/flags.ts b/scripts/build/flags.ts
-index 5b322de8..3b285fcf 100644
+index e1896697..9d3f41cf 100644
 --- a/scripts/build/flags.ts
 +++ b/scripts/build/flags.ts
-@@ -71,9 +71,11 @@ export const cpuTargetFlags: Flag[] = [
+@@ -100,9 +100,11 @@ export const cpuTargetFlags: Flag[] = [
      desc: "ARM64 Windows: ARMv8-A base + CRC, generic tuning (clang-cl prefix required)",
    },
    {
@@ -57,10 +53,10 @@ index 5b322de8..3b285fcf 100644
  ];
  
 diff --git a/scripts/build/rust.ts b/scripts/build/rust.ts
-index a18d3bae..7377e971 100644
+index 3b4480b1..9a327be5 100644
 --- a/scripts/build/rust.ts
 +++ b/scripts/build/rust.ts
-@@ -151,6 +151,12 @@ export const cargoBuildStdArg = "-Zbuild-std=core,alloc,std,proc_macro,panic_abo
+@@ -140,6 +140,12 @@ export const cargoBuildStdArg = "-Zbuild-std=core,alloc,std,proc_macro,panic_abo
  function rustCpuTargetFlags(cfg: Config): string[] {
    const rustflags: string[] = [];
    for (const clangFlag of computeCpuTargetFlags(cfg)) {
@@ -74,7 +70,7 @@ index a18d3bae..7377e971 100644
      assert(parsed !== null, `rustCpuTargetFlags() can't translate cpuTargetFlags entry '${clangFlag}'`);
      const kind = parsed[1]!;
 diff --git a/scripts/verify-baseline-static/src/main.rs b/scripts/verify-baseline-static/src/main.rs
-index 9bd67118..4574a5f3 100644
+index 1f6fa651..60849986 100644
 --- a/scripts/verify-baseline-static/src/main.rs
 +++ b/scripts/verify-baseline-static/src/main.rs
 @@ -52,7 +52,7 @@ const NEHALEM_ALLOWED: &[CpuidFeature] = &[

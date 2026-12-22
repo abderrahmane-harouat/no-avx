@@ -275,7 +275,7 @@ index d82f35c3..dbce3e8b 100644
 +#if CPU(X86_64)
 +    // bun-legacy: without SSE4.1 the MacroAssembler rounds through its scratch registers, which Air may otherwise
 +    // have allocated.
-+    if (!MacroAssembler::supportsFloatingPointRounding()) {
++    if (!MacroAssembler::supportsFloatingPointRounding(m_proc.policy().targetFeatures)) {
 +        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 +        patchpoint->clobber(RegisterSet::macroClobberedFPRs());
 +    }
@@ -292,7 +292,7 @@ index d82f35c3..dbce3e8b 100644
 +#if CPU(X86_64)
 +    // bun-legacy: without SSE4.1 the MacroAssembler rounds through its scratch registers, which Air may otherwise
 +    // have allocated.
-+    if (!MacroAssembler::supportsFloatingPointRounding()) {
++    if (!MacroAssembler::supportsFloatingPointRounding(m_proc.policy().targetFeatures)) {
 +        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
 +        patchpoint->clobber(RegisterSet::macroClobberedFPRs());
 +    }

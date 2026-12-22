@@ -164,9 +164,9 @@ Only the first single-core Athlon 64s and early 64-bit Pentium 4s lack `cx16`.
 
 | Tool | Version | How it runs on the old CPU |
 | --- | --- | --- |
-| **Bun** | 1.4.5 | ⚡ rebuilt from source |
-| **opencode** | 2.5.1 (and 1.19.6) | ⚡ rebuilt from source |
-| **Cline CLI** | 3.0.76 | ⚡ rebuilt from source |
+| **Bun** | 1.5.0 | ⚡ rebuilt from source |
+| **opencode** | 2.6.7 (and 1.19.6) | ⚡ rebuilt from source |
+| **Cline CLI** | 3.0.77 | ⚡ rebuilt from source |
 | **Tailwind CSS standalone CLI** | 4.3.5 | ⚡ rebuilt from source |
 | **MongoDB server** | 9.0.9 | ⚡ rebuilt from source |
 | **Claude Code** | newest at install time | 🐢 official binary, through QEMU if it crashes |

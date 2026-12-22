@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       agy_version:
-        description: "Antigravity CLI release (e.g. 1.4.7)"
+        description: "Antigravity CLI release (e.g. 1.6.2)"
         required: true
-        default: "1.4.7"
+        default: "1.6.2"
 
 permissions:
   contents: read

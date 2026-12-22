@@ -10,8 +10,11 @@
   rounding patches needed two adaptations: upstream turned `supportsFloatingPointRounding()` into a
   policy-feature query, so the Wasm patch now passes `m_proc.policy().targetFeatures`; and the build now runs
   the TypeScript port of offlineasm, so the IPInt rounding lowering moved from `x86.rb` to `x86.ts` (verified by
-  running the generator on all eight rounding opcodes). The Cline patch applies unchanged; opencode 2.6.x keeps
-  the same build script and models-snapshot step.
+  running the generator on all eight rounding opcodes). The Cline auto-update patch applies unchanged, plus a
+  second patch teaches its license-notice script where Bun 1.5 moved the Node.js pin (`pins.nodejs.version` in
+  `ci-images/spec.ts`). opencode 2.6.x now embeds the Rune web bundle from a separate desktop build, so workflow
+  `3. Apps` gained a `web` job mirroring upstream's release `build-web` job (Rust wasm32 + wasm-bindgen-cli +
+  `pwsh scripts/web.ps1 -NoServe`, fed to the CLI build via `OPENCODE_WEB_DIR`) instead of a headless build.
 - Antigravity probe workflow `4.` default 1.4.7 → 1.6.2 (the installer already took the newest release).
 - Tailwind CSS 4.3.5 and MongoDB 9.0.9 were still the newest upstream releases.
 

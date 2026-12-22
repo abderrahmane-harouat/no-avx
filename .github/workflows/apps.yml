@@ -256,11 +256,60 @@ jobs:
               --notes "Cline CLI $VERSION (cline/cline@cli-v$VERSION) compiled with the legacy Bun $BUN_VERSION, so it runs on Core 2 / Pentium Dual-Core / Athlon 64 class CPUs. Two patches: auto-update is off (the official build needs SSE4.2/AVX2), and the machine id no longer calls the hostname command, which Arch lacks by default. Tested under QEMU (Conroe, Opteron_G2, SSE2 floor): CLI, hub daemon and TUI."
           gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/cline-linux-x64-legacy.tar.gz" "$RUNNER_TEMP/cline-SHA256SUMS"
 
+  # opencode 2.x embeds the Rune web bundle (packages/desktop/apps/web, a Rust/wasm32 app) in the CLI binary:
+  # packages/cli/script/build.ts takes it from OPENCODE_WEB_DIR, or fails. Upstream's release workflow builds it
+  # in a dedicated job (rustup toolchain from packages/desktop/rust-toolchain.toml, wasm-bindgen-cli at the
+  # Cargo.lock version, then pwsh scripts/web.ps1 -NoServe); mirrored here so the legacy CLI keeps its embedded
+  # web UI instead of the headless --skip-web-ui build. The bundle is wasm32 (browser-side), so it has no
+  # legacy-CPU floor of its own; it is embedded as opaque brotli-compressed bytes by the legacy Bun.
+  web:
+    if: startsWith(inputs.opencode_version, '2.')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: anomalyco/opencode
+          ref: v${{ inputs.opencode_version }}
+          sparse-checkout: |
+            /packages/desktop/
+          sparse-checkout-cone-mode: false
+      - name: Install Rust toolchain
+        working-directory: packages/desktop
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+      - id: bindgen
+        name: Read wasm-bindgen version
+        working-directory: packages/desktop
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+      - name: Install wasm-bindgen-cli
+        working-directory: packages/desktop
+        env:
+          WASM_BINDGEN_VERSION: ${{ steps.bindgen.outputs.version }}
+        run: cargo install wasm-bindgen-cli --version "$WASM_BINDGEN_VERSION" --locked --force
+      - name: Build Rune Web
+        working-directory: packages/desktop
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          OPENCODE_WEB_FAST: "0"
+          OPENCODE_VERSION: ${{ inputs.opencode_version }}
+          OPENCODE_CHANNEL: latest
+        run: scripts/web.ps1 -NoServe -Out "$env:RUNNER_TEMP/web"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opencode-web-bundle
+          path: ${{ runner.temp }}/web
+          if-no-files-found: error
+          retention-days: 7
+
   # opencode 2.x: the CLI is packages/cli, built by its own script/build.ts as upstream's release workflow does
   # (models catalog first), but with the legacy Bun as the runtime. Besides Bun, 2.x embeds prebuilt native parts
   # (OpenTUI, opencode-pty, the file watcher, Iroh, fff): those are not rebuilt here, so they are scanned and the
   # separate programs among them are run on the emulated CPUs too.
   opencode2:
+    needs: web
     if: startsWith(inputs.opencode_version, '2.')
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -291,14 +340,22 @@ jobs:
       - name: Models catalog
         working-directory: opencode
         run: bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json
+      - name: Download the Rune web bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: opencode-web-bundle
+          path: ${{ runner.temp }}/web-bundle
       - name: Build (packages/cli/script/build.ts --single)
         working-directory: opencode/packages/cli
         env:
           OPENCODE_VERSION: ${{ inputs.opencode_version }}
           OPENCODE_CHANNEL: latest
           OPENCODE_MODELS_SNAPSHOT: ${{ github.workspace }}/opencode/.cache/models-catalog/api.json
+          OPENCODE_WEB_DIR: ${{ runner.temp }}/web-bundle
           GH_TOKEN: ${{ github.token }}
         run: |
+          ls -la "$OPENCODE_WEB_DIR"
+          test -f "$OPENCODE_WEB_DIR/index.html"
           bun run script/build.ts --single
           ls -la dist dist/cli-linux-x64/bin
       - name: Check the embedded runtime is the legacy bun

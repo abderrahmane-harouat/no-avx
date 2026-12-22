@@ -1,0 +1,18 @@
+diff --git a/scripts/third-party-notices/update-bun-runtime.ts b/scripts/third-party-notices/update-bun-runtime.ts
+index d9186ff..b67df81 100644
+--- a/scripts/third-party-notices/update-bun-runtime.ts
++++ b/scripts/third-party-notices/update-bun-runtime.ts
+@@ -115,7 +115,12 @@ async function pinnedDependencies(): Promise<NoticeEntry[]> {
+ 			continue;
+ 		}
+ 		// Headers only, but their inline functions are compiled into Bun's N-API layer.
+-		const nodeVersion = /NODEJS_VERSION = "([^"]+)"/.exec(source)?.[1];
++		// Bun 1.5 moved the pinned Node.js version into the ci-images pins (pins.nodejs.version).
++		const nodeVersion =
++			/NODEJS_VERSION = "([^"]+)"/.exec(source)?.[1] ??
++			/nodejs:\s*\{[^}]*?version:\s*"([^"]+)"/.exec(
++				await fileAt(BUN_REPO, tag, "scripts/build/ci-images/spec.ts"),
++			)?.[1];
+ 		if (dep === "nodejs-headers" && nodeVersion) {
+ 			const ref = `v${nodeVersion}`;
+ 			entries.push(

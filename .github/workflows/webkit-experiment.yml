@@ -1,0 +1,139 @@
+name: 1b. WebKit EXPERIMENTAL cache test (publishes nothing)
+
+# EXPERIMENT: same WebKit lane build and tests as workflow "1. WebKit", to compare timing with and without
+# BuildKit layer caching (type=gha, own scope) plus trying this repo's mirrored toolchain image before
+# rebuilding the base stage. Deliberately separate from workflow 1: it must not publish a release, so it can
+# never clobber or race the real autobuild-<sha> release. Compare the "Build JavaScriptCore + ICU" step
+# durations in the Actions UI/API: first run is cold (and exports the cache), an identical second run should
+# show CACHED layers and finish the build step in minutes.
+on:
+  workflow_dispatch:
+    inputs:
+      bun_version:
+        description: "Bun release whose pinned WebKit to build (e.g. 1.5.0)"
+        required: true
+        default: "1.5.0"
+
+permissions:
+  contents: read
+
+jobs:
+  webkit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: legacy
+      - name: Free disk space
+        run: bash legacy/ci/free-disk.sh
+      - name: Resolve the WebKit commit
+        id: sha
+        run: |
+          v=$(curl -fsSL "https://raw.githubusercontent.com/oven-sh/bun/bun-v${{ inputs.bun_version }}/scripts/build/deps/webkit.ts" \
+            | sed -n 's/^export const WEBKIT_VERSION = "\([^"]*\)";/\1/p')
+          sha=${v#autobuild-}
+          test -n "$sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "WebKit $sha for Bun ${{ inputs.bun_version }}"
+      - uses: actions/checkout@v4
+        with:
+          repository: oven-sh/WebKit
+          ref: ${{ steps.sha.outputs.sha }}
+          path: webkit
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !LayoutTests/
+            !JSTests/
+            !PerformanceTests/
+            !Websites/
+            !ManualTests/
+            !WebDriverTests/
+      - name: Apply legacy-CPU patches
+        run: |
+          set -euo pipefail
+          for p in legacy/patches/webkit/*.patch; do echo "applying $p"; git -C webkit apply --verbose "$GITHUB_WORKSPACE/$p"; done
+      - uses: docker/setup-buildx-action@v3
+      - name: Expose GitHub Actions cache variables to buildx
+        uses: crazy-max/ghaction-github-runtime@v3
+      - name: Build JavaScriptCore + ICU (-march=x86-64 -mcx16 -msahf, EXPERIMENTAL layer cache)
+        id: build
+        run: |
+          set -euo pipefail
+          # Same lane resolution as ci/build-webkit.sh, plus: try this repo's mirrored toolchain image
+          # (pushed by workflow 2's fallback) before rebuilding the base stage from the Dockerfile,
+          # and export/import BuildKit layers through the GitHub Actions cache under an experiment-only scope.
+          cd webkit
+          LABEL=bun-webkit-linux-amd64
+          LEGACY_MARCH="-march=x86-64 -mcx16 -msahf"
+          lane=$(GITHUB_REPOSITORY_OWNER=oven-sh node .github/scripts/lanes.mjs --json | jq -c --arg l "$LABEL" '.[] | select(.label == $l)')
+          [ -n "$lane" ] || { echo "no lane $LABEL" >&2; exit 1; }
+          image=$(jq -r .image <<<"$lane")
+          echo "toolchain image: $image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          default_cflags=$(sed -n 's/^ARG DEFAULT_CFLAGS="\(.*\)"$/\1/p' Dockerfile)
+          [ -n "$default_cflags" ] || { echo "DEFAULT_CFLAGS not found in Dockerfile" >&2; exit 1; }
+          default_cflags=$(sed 's/ -g / /' <<<" $default_cflags ")
+          args=()
+          while IFS= read -r kv; do
+            case "$kv" in MARCH_FLAG=*) continue ;; esac
+            args+=(--build-arg "$kv")
+          done < <(jq -r '.build_args | to_entries[] | "\(.key)=\(.value)"' <<<"$lane")
+          args+=(--build-arg "MARCH_FLAG=--target=x86_64-unknown-linux-gnu $LEGACY_MARCH")
+          args+=(--build-arg "DEFAULT_CFLAGS=$default_cflags")
+          mirror="ghcr.io/${GITHUB_REPOSITORY,,}-toolchain:${image##*:}"
+          base=()
+          if docker buildx imagetools inspect "$image" >/dev/null 2>&1; then
+            base=(--build-context "base=docker-image://$image"); echo "base: upstream toolchain image"
+          elif docker buildx imagetools inspect "$mirror" >/dev/null 2>&1; then
+            base=(--build-context "base=docker-image://$mirror"); echo "base: this repo's mirrored toolchain image"
+          else
+            echo "::warning::no toolchain image on ghcr.io; building the base stage from the Dockerfile"
+          fi
+          set -x
+          docker buildx build -f Dockerfile --platform linux/amd64 --progress=plain "${args[@]}" "${base[@]}" \
+            --cache-from "type=gha,scope=webkit-experiment" \
+            --cache-to "type=gha,mode=max,scope=webkit-experiment,ignore-error=true" \
+            --target=artifact --output "type=local,dest=$RUNNER_TEMP/bun-webkit" .
+      - name: Package like oven-sh/WebKit's release (no publish)
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          echo "#define BUN_WEBKIT_VERSION \"$SHA\"" >> bun-webkit/include/cmakeconfig.h
+          echo "{ \"name\": \"bun-webkit-linux-amd64\", \"version\": \"0.0.1-$SHA\", \"os\": [\"linux\"], \"cpu\": [\"x64\"], \"repository\": \"https://github.com/$GITHUB_REPOSITORY\" }" > bun-webkit/package.json
+          rm -rf bun-webkit/lib/*.so bun-webkit/lib/*.so.*
+          tar -czf bun-webkit-linux-amd64.tar.gz bun-webkit
+          ls -la bun-webkit-linux-amd64.tar.gz bun-webkit/bin
+          sha256sum bun-webkit-linux-amd64.tar.gz
+      - name: Install QEMU user-mode
+        run: sudo apt-get update && sudo apt-get install -y qemu-user binutils
+      - name: Static ISA report (libJavaScriptCore.a, jsc)
+        run: |
+          for f in "$RUNNER_TEMP"/bun-webkit/bin/jsc "$RUNNER_TEMP"/bun-webkit/lib/libJavaScriptCore.a; do
+            echo "== $f"; bash legacy/ci/isascan.sh "$f"
+          done
+      - name: Control — oven-sh's Nehalem jsc must SIGILL on old CPUs
+        env:
+          SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/upstream" && cd "$RUNNER_TEMP/upstream"
+          curl -fsSL "https://github.com/oven-sh/WebKit/releases/download/autobuild-$SHA/bun-webkit-linux-amd64.tar.gz" | tar xz bun-webkit/bin/jsc
+          CPUS="Conroe" bash "$GITHUB_WORKSPACE/legacy/ci/old-cpus.sh" --expect-sigill ./bun-webkit/bin/jsc "$GITHUB_WORKSPACE/legacy/ci/jit-smoke.js"
+      - name: jsc, WebAssembly in the interpreter only (IPInt)
+        run: bash legacy/ci/old-cpus.sh "$RUNNER_TEMP/bun-webkit/bin/jsc" --useBBQJIT=false --useOMGJIT=false legacy/ci/jit-smoke.js
+      - name: jsc, WebAssembly up to BBQ (no OMG)
+        run: bash legacy/ci/old-cpus.sh "$RUNNER_TEMP/bun-webkit/bin/jsc" --useOMGJIT=false legacy/ci/jit-smoke.js
+      - name: jsc on Core 2 / Athlon 64 / SSE2 floor
+        run: bash legacy/ci/old-cpus.sh "$RUNNER_TEMP/bun-webkit/bin/jsc" legacy/ci/jit-smoke.js
+      - name: jsc with the JIT tiers forced (DFG/FTL early)
+        run: |
+          bash legacy/ci/old-cpus.sh "$RUNNER_TEMP/bun-webkit/bin/jsc" --thresholdForJITAfterWarmUp=10 \
+            --thresholdForOptimizeAfterWarmUp=20 --thresholdForFTLOptimizeAfterWarmUp=50 legacy/ci/jit-smoke.js
+      - name: Summary (nothing was published)
+        run: |
+          echo "EXPERIMENT only: compared with workflow 1, only the build step differs (layer cache + toolchain mirror fallback)."
+          echo "The release autobuild-${{ steps.sha.outputs.sha }} was NOT touched."

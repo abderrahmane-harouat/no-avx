@@ -7,9 +7,11 @@
   strip the `autobuild-` prefix Bun writes. The Bun patch is regenerated for 1.5.0: its libspng dependency is
   gone (PNG is now Highway-dispatched in Bun's own source), and upstream's new `webkit.sha256` pin would reject
   our legacy WebKit tarball, so the patch skips that pin when `BUN_WEBKIT_RELEASE_BASE` is set. The WebKit
-  rounding patches needed one adaptation: upstream turned `supportsFloatingPointRounding()` into a
-  policy-feature query, so the Wasm patch now passes `m_proc.policy().targetFeatures`. The Cline patch applies
-  unchanged; opencode 2.6.x keeps the same build script and models-snapshot step.
+  rounding patches needed two adaptations: upstream turned `supportsFloatingPointRounding()` into a
+  policy-feature query, so the Wasm patch now passes `m_proc.policy().targetFeatures`; and the build now runs
+  the TypeScript port of offlineasm, so the IPInt rounding lowering moved from `x86.rb` to `x86.ts` (verified by
+  running the generator on all eight rounding opcodes). The Cline patch applies unchanged; opencode 2.6.x keeps
+  the same build script and models-snapshot step.
 - Antigravity probe workflow `4.` default 1.4.7 → 1.6.2 (the installer already took the newest release).
 - Tailwind CSS 4.3.5 and MongoDB 9.0.9 were still the newest upstream releases.
 

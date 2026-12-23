@@ -1,0 +1,160 @@
+name: 10. Hermes Agent on legacy CPUs
+
+# Hermes Agent (NousResearch/hermes-agent) is a Python AI agent (CLI/TUI/gateway) with an Electron desktop app.
+# PROBE PHASE: upstream's official installer provisions pinned native tools (uv, CPython 3.14 from
+# python-build-standalone, Node 26, pnpm, ripgrep, FFmpeg) whose x86-64 baselines are unknown on pre-SSE4.2
+# CPUs, and `hermes update`'s desktop build SIGILLs in Electron's install.js via @electron-internal/extract-zip
+# >= 1.0.9 (https://github.com/NousResearch/hermes-agent/issues/174125). This workflow first probes each pinned
+# binary on emulated old CPUs, then runs the official installer natively and probes the installed stack, so the
+# installer support in install.sh can be built on evidence (wrap, pin, or pass through, per component).
+on:
+  push:
+    paths: [.github/workflows/hermes.yml]
+  workflow_dispatch:
+    inputs:
+      hermes_version:
+        description: "Hermes Agent ref to probe (tag or branch; installer support always takes upstream latest)"
+        default: "v1.0.8"
+
+permissions:
+  contents: read
+
+jobs:
+  hermes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      HERMES_REF: ${{ inputs.hermes_version || 'v1.0.8' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: legacy
+      - name: Download the pinned tools (URLs and hashes from hermes' pm/lock.json)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user jq >/dev/null
+          mkdir -p "$RUNNER_TEMP/tools"
+          curl -fsSL -o "$RUNNER_TEMP/pm-lock.json" \
+            "https://raw.githubusercontent.com/NousResearch/hermes-agent/$HERMES_REF/pm/lock.json"
+          get() { jq -r --arg p "$1" --arg k "$2" '.packages[$p].artifacts[$k].url // .packages[$p].artifacts[$k][0].url' "$RUNNER_TEMP/pm-lock.json"; }
+          getsha() { jq -r --arg p "$1" --arg k "$2" '.packages[$p].artifacts[$k].sha256 // .packages[$p].artifacts[$k][0].sha256' "$RUNNER_TEMP/pm-lock.json"; }
+          dl() {
+            local name=$1 key=$2 archive="$RUNNER_TEMP/$1.archive"
+            echo "$name: $(get "$1" "$2")"
+            curl -fsSL -o "$archive" "$(get "$1" "$2")"
+            echo "$(getsha "$1" "$2")  $archive" | sha256sum -c --quiet -
+            mkdir -p "$RUNNER_TEMP/tools/$name" && tar -xf "$archive" -C "$RUNNER_TEMP/tools/$name"
+          }
+          dl uv linux-x64
+          dl python linux-x64
+          dl node linux-x64
+          dl ripgrep linux-x64
+          dl ffmpeg linux-x64
+          find "$RUNNER_TEMP/tools" -maxdepth 3 -type f -perm -u+x | sort
+          ls "$RUNNER_TEMP/tools/python"
+      - name: Probe the pinned binaries on old CPUs
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          T="$RUNNER_TEMP/tools"
+          UV=$(find "$T/uv" -name uv -type f | head -1)
+          PY=$(find "$T/python" -path '*/bin/python3.14' -type f | head -1)
+          NODE=$(find "$T/node" -path '*/bin/node' -type f | head -1)
+          RG=$(find "$T/ripgrep" -name rg -type f | head -1)
+          FF=$(find "$T/ffmpeg" -name ffmpeg -type f | head -1)
+          echo "uv=$UV py=$PY node=$NODE rg=$RG ffmpeg=$FF"
+          cat > "$RUNNER_TEMP/probe.py" <<'PY'
+          import hashlib, sqlite3, ssl, subprocess, sys, threading
+          print(sys.version)
+          print("bit_count:", (0x123456789ABCDEF).bit_count())
+          print("sha256:", hashlib.sha256(b"x" * 1000000).hexdigest()[:16])
+          print("ssl:", ssl.OPENSSL_VERSION)
+          con = sqlite3.connect(":memory:")
+          con.execute("create table t(x)"); con.execute("insert into t values (1)")
+          print("sqlite:", con.execute("select x from t").fetchone())
+          t = threading.Thread(target=lambda: None); t.start(); t.join()
+          print("subprocess:", subprocess.run([sys.executable, "-c", "print(40+2)"], capture_output=True, text=True).stdout.strip())
+          PY
+          cat > "$RUNNER_TEMP/probe.js" <<'JS'
+          console.log(process.version, process.arch, process.platform);
+          function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+          let s = 0; for (let i = 0; i < 28; i++) s += fib(i);
+          console.log("fib:", s);
+          const { createHash } = require('crypto');
+          console.log("sha256:", createHash('sha256').update(Buffer.alloc(1000000, 7)).digest('hex').slice(0, 16));
+          console.log("buf:", Buffer.alloc(65536, 1).reduce((a, c) => a + c, 0));
+          JS
+          o=bash legacy/ci/old-cpus.sh
+          for spec in "uv:$UV --version" "python:$PY --version" "node:$NODE --version" "rg:$RG --version" "ffmpeg:$FF -version"; do
+            name=${spec%%:*}; rest=${spec#*:}; echo "=== probe $name: $rest"
+            CPUS=Conroe LIMIT=120 $o $rest || echo "PROBE_FAIL $name"
+          done
+          echo "=== probe python snippet"; CPUS=Conroe LIMIT=300 $o "$PY" "$RUNNER_TEMP/probe.py" || echo "PROBE_FAIL python-snippet"
+          echo "=== probe node snippet"; CPUS=Conroe LIMIT=300 $o "$NODE" "$RUNNER_TEMP/probe.js" || echo "PROBE_FAIL node-snippet"
+          echo "=== probe uv+python on Opteron_G2/floor";
+          CPUS="Opteron_G2 floor" LIMIT=180 $o "$UV" --version || echo "PROBE_FAIL uv-othercpus"
+          CPUS="Opteron_G2 floor" LIMIT=300 $o "$PY" "$RUNNER_TEMP/probe.py" || echo "PROBE_FAIL python-othercpus"
+      - name: Run the official installer (modern CPU, CLI/TUI only)
+        env:
+          HOME: ${{ runner.temp }}/fakehome
+          HERMES_HOME: ${{ runner.temp }}/fakehome/.hermes
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME"
+          curl -fsSL https://hermes-agent.nousresearch.com/install.sh \
+            | bash -s -- --non-interactive --skip-browser --skip-computer-use --no-gateway-service
+          echo "INSTALLER_DONE"
+      - name: Installed layout and native interface
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          export HOME="$RUNNER_TEMP/fakehome" HERMES_HOME="$RUNNER_TEMP/fakehome/.hermes"
+          ls -la "$HERMES_HOME" 2>/dev/null | head -25
+          find "$HERMES_HOME" -maxdepth 4 \( -name "hermes" -o -name "python3.14" -o -name node \) 2>/dev/null | head -20
+          PYBIN=$(find "$HERMES_HOME" -path '*/bin/python3.14' -type f -o -path '*/bin/python' -type f 2>/dev/null | head -1)
+          echo "PYBIN=$PYBIN" >> "$GITHUB_ENV"
+          HERMES_SCRIPT=$(find "$HERMES_HOME" -path '*/bin/hermes' -type f 2>/dev/null | head -1)
+          echo "HERMES_SCRIPT=$HERMES_SCRIPT" >> "$GITHUB_ENV"
+          [ -n "$PYBIN" ] && "$PYBIN" --version || true
+          if [ -n "$HERMES_SCRIPT" ]; then head -3 "$HERMES_SCRIPT"; file "$HERMES_SCRIPT" || true; fi
+          export PATH="$HERMES_HOME/bin:$HOME/.local/bin:$PATH"
+          command -v hermes || true
+          hermes --version 2>&1 | head -5 || true
+          hermes --help 2>&1 | head -40 || true
+      - name: Probe the installed stack on a Core 2
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          cat > "$RUNNER_TEMP/probe-installed.py" <<'PY'
+          import importlib, sys
+          print(sys.version)
+          for mod in ("hermes_cli", "pydantic", "openai", "httpx", "sqlite3", "ssl"):
+              try:
+                  m = importlib.import_module(mod)
+                  print("OK", mod, getattr(m, "__version__", "?"))
+              except Exception as e:
+                  print("FAIL", mod, type(e).__name__, e)
+          from pydantic import BaseModel
+          class M(BaseModel):
+              x: int
+          print("pydantic model:", M(x=41).x + 1)
+          PY
+          echo "=== installed python imports"
+          CPUS="Conroe Opteron_G2 floor" LIMIT=300 bash legacy/ci/old-cpus.sh "$PYBIN" "$RUNNER_TEMP/probe-installed.py" || echo "PROBE_FAIL installed-imports"
+          echo "=== hermes entry point (via its python)"
+          if [ -n "${HERMES_SCRIPT:-}" ]; then
+            CPUS=Conroe LIMIT=300 bash legacy/ci/old-cpus.sh "$PYBIN" "$HERMES_SCRIPT" --version || echo "PROBE_FAIL hermes-version"
+            CPUS=Conroe LIMIT=300 bash legacy/ci/old-cpus.sh "$PYBIN" "$HERMES_SCRIPT" --help || echo "PROBE_FAIL hermes-help"
+          else
+            echo "no hermes script found in layout step"
+          fi
+          echo "=== hermes TUI (pty probe)"
+          if [ -n "${HERMES_SCRIPT:-}" ]; then
+            bash legacy/ci/tui-probe.sh Conroe 150 "$PYBIN" "$HERMES_SCRIPT" || echo "PROBE_FAIL hermes-tui"
+          fi
+      - name: Summary
+        if: always()
+        run: |
+          echo "PROBE RUN: read the probe steps above for per-binary PASS/FAIL on Conroe/Opteron_G2/floor."
+          echo "Installer layout: HERMES_SCRIPT=${HERMES_SCRIPT:-unset} PYBIN=${PYBIN:-unset}"

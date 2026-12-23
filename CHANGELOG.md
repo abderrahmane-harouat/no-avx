@@ -1,5 +1,14 @@
 # Changes
 
+## 2026-12-23
+
+- Tested on a **real old PC** again: the 2026-12-22 builds (**Bun 1.5.0**, **opencode 2.6.7** — including the
+  embedded Rune web bundle served over HTTP by `serve` — and **Cline CLI 3.0.77**) plus the newest upstream
+  **Claude Code 2.1.357**, **Antigravity CLI 1.6.3** and **Codex CLI 0.180.0** were installed with
+  `install.sh` and run on the physical Pentium Dual-Core E5700 (no SSE4.1/SSE4.2/POPCNT/AVX) — all passed,
+  with no illegal instruction. MongoDB 9.0.9 and Tailwind CSS 4.3.5 were unchanged. Details in
+  [docs/testing.md](docs/testing.md#on-a-real-old-pc-physical-hardware).
+
 ## 2026-12-22
 
 - Bun 1.4.5 → 1.5.0, opencode 2.5.1 → 2.6.7 (1.19.6 remains the newest 1.x) and Cline CLI 3.0.76 → 3.0.77.

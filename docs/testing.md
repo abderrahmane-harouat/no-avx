@@ -86,18 +86,24 @@ closed-source official binary; the CPU underneath is the physical E5700.
 
 | Tool | How it ran | Tested on the real E5700 |
 | --- | --- | --- |
-| **Bun** 1.4.5 (and 1.4.4) | rebuilt, natively | 2026-12-13: `--version`, `ci/bun-smoke.ts` 13/13 offline plus an HTTPS-fetch test, `jit-smoke.js` through the JIT tiers, `bun build --compile`, 20 consecutive starts per build — ✅ |
-| **opencode** 2.5.1 (and 2.4.2, 1.19.6, 1.19.4) | rebuilt, natively | 2026-12-13: `--help`, `models`, `debug` commands, `serve` HTTP API, background service, and the full TUI in both modes — ✅ |
-| **Cline CLI** 3.0.76 (and 3.0.73) | rebuilt, natively | 2026-12-13: `--help`, `hub start/status/stop`, full TUI — ✅ |
+| **Bun** 1.5.0 (1.4.5 and 1.4.4 earlier) | rebuilt, natively | 2026-12-23: `ci/bun-smoke.ts` all passed including the HTTPS-fetch test, `jit-smoke.js`, a `bun build --compile` binary that runs, 10/10 starts — ✅ (2026-12-13 on 1.4.5/1.4.4: the same smoke suite, 20 starts per build — ✅) |
+| **opencode** 2.6.7 (2.5.1, 2.4.2, 1.19.6, 1.19.4 earlier) | rebuilt, natively | 2026-12-23: `models`, `debug paths/config`, `serve` answering HTTP 200 at `/` (the embedded Rune web bundle), `/config` and `/global/health`, the full TUI in standalone mode in a pty (alive after 25 s, no panic), 10/10 starts — ✅ (2026-12-13 on the earlier builds: CLI, serve API, background service and TUI in both modes — ✅) |
+| **Cline CLI** 3.0.77 (3.0.76, 3.0.73 earlier) | rebuilt, natively | 2026-12-23: `--help`, `hub start/status/stop` (`"running":true`) — ✅ (2026-12-13: also the full TUI — ✅) |
 | **Tailwind CSS** 4.3.5 | rebuilt, natively | 2026-12-13: a real project compile including `--minify` — ✅ |
-| **Claude Code** 2.1.346 | official binary through the installer's QEMU wrapper | 2026-12-13: `--version`, `--help`, `mcp list`; `--version` re-checked 2026-12-17 — ✅ |
-| **Antigravity CLI** 1.5.30 | official binary through the installer's QEMU wrapper | 2026-12-13 in an isolated installer run: `--version` — ✅ (the installed 1.5.29 re-checked 2026-12-17 — ✅) |
+| **Claude Code** 2.1.357 | official binary through the installer's QEMU wrapper | 2026-12-23: `--version`, `--help`, `mcp list` — ✅ (2.1.346 likewise on 2026-12-13 and 2026-12-17 — ✅) |
+| **Antigravity CLI** 1.6.3 | official binary through the installer's QEMU wrapper | 2026-12-23: `--version`, `--help` — ✅ (1.5.30 on 2026-12-13 and the installed 1.5.29 on 2026-12-17 — ✅) |
 | **MongoDB** 9.0.9 (`mongod` and `mongos`) | rebuilt, natively | 2026-12-17: `install.sh` end to end, `--version`, a real server started with `mongod --dbpath`, then ping, insert and find through a driver and a clean shutdown — ✅ |
-| **Codex CLI** 0.178.0 | official package, natively (no QEMU) | 2026-12-17: `install.sh` end to end, `--version`, `--help`, and `codex exec` reaching its login check (the OpenSSL-initialising path), plus `login status` — ✅ |
+| **Codex CLI** 0.180.0 | official package, natively (no QEMU) | 2026-12-23: `install.sh` end to end, `--version`, `--help`, `features list`, and `codex exec` reaching its login check (the OpenSSL-initialising path), plus `login status` and 10/10 starts — ✅ (0.178.0 likewise on 2026-12-17 — ✅) |
 
 The 2026-12-13 runs also installed each tool with `install.sh` into isolated directories and verified
 the installed copies start, and installed Claude Code into `~/.local/bin` for real. The installed
 Bun 1.4.5, opencode 2.5.1 and Cline 3.0.76 were re-checked with `--version` on 2026-12-17.
+
+On 2026-12-23 the updated builds in the table above were installed with `install.sh` end to end on the
+same machine (Bun 1.5.0, opencode 2.6.7, Cline 3.0.77, Antigravity 1.6.3, Claude Code 2.1.357 and
+Codex 0.180.0) and tested as shown; opencode ran in standalone mode, leaving the machine's already
+running background service untouched. MongoDB 9.0.9 and Tailwind CSS 4.3.5 were still the newest
+upstream releases and unchanged since their tests above.
 
 As a control on the same physical machine (2026-12-13), the **official** Bun 1.4.5 and Tailwind CSS
 4.3.5 binaries die natively with `Illegal instruction` (SIGILL, exit 132) — which proves the runs

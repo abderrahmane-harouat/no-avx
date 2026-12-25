@@ -7,7 +7,10 @@
 set -euo pipefail
 src=$(realpath "$1")
 out=$2
-LABEL=bun-webkit-linux-amd64
+LABEL=${LABEL:-bun-webkit-linux-amd64}
+dockerfile=Dockerfile
+libc=gnu
+case "$LABEL" in *-musl) dockerfile=Dockerfile.musl libc=musl ;; esac
 LEGACY_MARCH=${LEGACY_MARCH:-"-march=x86-64 -mcx16 -msahf"}
 
 cd "$src"
@@ -18,7 +21,7 @@ image=$(jq -r .image <<<"$lane")
 echo "toolchain image: $image"
 [ -n "${GITHUB_OUTPUT:-}" ] && echo "image=$image" >>"$GITHUB_OUTPUT"
 
-default_cflags=$(sed -n 's/^ARG DEFAULT_CFLAGS="\(.*\)"$/\1/p' Dockerfile)
+default_cflags=$(sed -n 's/^ARG DEFAULT_CFLAGS="\(.*\)"$/\1/p' "$dockerfile")
 [ -n "$default_cflags" ] || { echo "DEFAULT_CFLAGS not found in Dockerfile" >&2; exit 1; }
 default_cflags=$(sed 's/ -g / /' <<<" $default_cflags ")
 
@@ -27,7 +30,7 @@ while IFS= read -r kv; do
   case "$kv" in MARCH_FLAG=*) continue ;; esac
   args+=(--build-arg "$kv")
 done < <(jq -r '.build_args | to_entries[] | "\(.key)=\(.value)"' <<<"$lane")
-args+=(--build-arg "MARCH_FLAG=--target=x86_64-unknown-linux-gnu $LEGACY_MARCH")
+args+=(--build-arg "MARCH_FLAG=--target=x86_64-unknown-linux-$libc $LEGACY_MARCH")
 args+=(--build-arg "DEFAULT_CFLAGS=$default_cflags")
 
 base=()
@@ -38,5 +41,5 @@ else
 fi
 
 set -x
-docker buildx build -f Dockerfile --platform linux/amd64 --progress=plain "${args[@]}" "${base[@]}" \
+docker buildx build -f "$dockerfile" --platform linux/amd64 --progress=plain "${args[@]}" "${base[@]}" \
   --target=artifact --output "type=local,dest=$out" .

@@ -1,0 +1,257 @@
+name: 11. musl opencode (Alpine)
+
+# WebKit -> Bun -> opencode for musl. Each build is saved in a prerelease named after a hash of its inputs,
+# so a failed test or a change to a later stage never rebuilds an earlier one.
+on:
+  push:
+    branches: [musl-opencode]
+    paths: [.github/workflows/musl.yml, "ci/**", "patches/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  BUN_VERSION: "1.5.0"
+  OPENCODE_VERSION: "2.6.7"
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.k.outputs.sha }}
+      webkit: ${{ steps.k.outputs.webkit }}
+      bun: ${{ steps.k.outputs.bun }}
+      opencode: ${{ steps.k.outputs.opencode }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cheap checks
+        run: |
+          for f in ci/musl-*.sh; do sh -n "$f"; done
+          bash -n ci/build-webkit.sh
+      - name: Cache keys
+        id: k
+        run: |
+          set -euo pipefail
+          v=$(curl -fsSL "https://raw.githubusercontent.com/oven-sh/bun/bun-v$BUN_VERSION/scripts/build/deps/webkit.ts" \
+            | sed -n 's/^export const WEBKIT_VERSION = "\([^"]*\)";/\1/p')
+          sha=${v#autobuild-}; test -n "$sha"
+          h() { cat "$@" | sha256sum | cut -c1-12; }
+          w=$( (echo "$sha"; cat ci/build-webkit.sh patches/webkit/*) | sha256sum | cut -c1-12)
+          b=$( (echo "$w $BUN_VERSION"; cat ci/musl-build-bun.sh patches/bun/*) | sha256sum | cut -c1-12)
+          o=$( (echo "$b $OPENCODE_VERSION"; cat ci/musl-build-opencode.sh) | sha256sum | cut -c1-12)
+          { echo "sha=$sha"; echo "webkit=musl-cache-webkit-$w"; echo "bun=musl-cache-bun-$b"; echo "opencode=musl-cache-opencode-$o"; } | tee -a "$GITHUB_OUTPUT"
+
+  webkit:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      TAG: ${{ needs.plan.outputs.webkit }}
+      ASSET: bun-webkit-linux-amd64-musl.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: legacy }
+      - id: have
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$ASSET"; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: steps.have.outputs.yes != '1'
+        run: bash legacy/ci/free-disk.sh
+      - if: steps.have.outputs.yes != '1'
+        uses: actions/checkout@v4
+        with:
+          repository: oven-sh/WebKit
+          ref: ${{ needs.plan.outputs.sha }}
+          path: webkit
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !LayoutTests/
+            !JSTests/
+            !PerformanceTests/
+            !Websites/
+            !ManualTests/
+            !WebDriverTests/
+      - if: steps.have.outputs.yes != '1'
+        uses: docker/setup-buildx-action@v3
+      - name: Build and save
+        if: steps.have.outputs.yes != '1'
+        id: build
+        env:
+          LABEL: bun-webkit-linux-amd64-musl
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          set -euo pipefail
+          for p in legacy/patches/webkit/*.patch; do git -C webkit apply "$GITHUB_WORKSPACE/$p"; done
+          bash legacy/ci/build-webkit.sh webkit "$RUNNER_TEMP/bun-webkit"
+          cd "$RUNNER_TEMP"
+          echo "#define BUN_WEBKIT_VERSION \"$SHA\"" >> bun-webkit/include/cmakeconfig.h
+          echo "{\"name\":\"bun-webkit-linux-amd64-musl\",\"version\":\"0.0.1-$SHA\"}" > bun-webkit/package.json
+          rm -rf bun-webkit/lib/*.so bun-webkit/lib/*.so.*
+          tar -czf "$ASSET" bun-webkit
+          sed -n 's/^image=//p' "$GITHUB_OUTPUT" > toolchain-image-musl.txt
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --notes "Build cache, untested."
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber toolchain-image-musl.txt "$ASSET"
+
+  webkit-test:
+    needs: [plan, webkit]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          gh release download "${{ needs.plan.outputs.webkit }}" -p 'bun-webkit-*' -p toolchain-image-musl.txt
+          tar -xzf bun-webkit-linux-amd64-musl.tar.gz bun-webkit/bin/jsc
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.23 sh ci/musl-test.sh jsc bun-webkit/bin/jsc
+          tag="autobuild-${{ needs.plan.outputs.sha }}"
+          gh release upload "$tag" --clobber bun-webkit-linux-amd64-musl.tar.gz toolchain-image-musl.txt
+
+  bun:
+    needs: [plan, webkit-test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      TAG: ${{ needs.plan.outputs.bun }}
+      ASSET: bun-linux-x64-musl-legacy.zip
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: legacy }
+      - id: have
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$ASSET"; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: steps.have.outputs.yes != '1'
+        run: bash legacy/ci/free-disk.sh
+      - if: steps.have.outputs.yes != '1'
+        uses: actions/checkout@v4
+        with: { repository: oven-sh/bun, ref: "bun-v1.5.0", path: bun }
+      - if: steps.have.outputs.yes != '1'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: bun-musl-ccache-${{ github.run_id }}
+          restore-keys: bun-musl-ccache-
+      - name: Build
+        if: steps.have.outputs.yes != '1'
+        run: |
+          set -euo pipefail
+          for p in legacy/patches/bun/*.patch; do git -C bun apply "$GITHUB_WORKSPACE/$p"; done
+          gh release download "autobuild-${{ needs.plan.outputs.sha }}" -R "$GITHUB_REPOSITORY" -p toolchain-image-musl.txt -D "$RUNNER_TEMP"
+          image=$(cat "$RUNNER_TEMP/toolchain-image-musl.txt")
+          if ! docker pull -q "$image"; then
+            mkdir -p "$RUNNER_TEMP/tc"
+            curl -fsSL -o "$RUNNER_TEMP/tc/Dockerfile" "https://raw.githubusercontent.com/oven-sh/WebKit/${{ needs.plan.outputs.sha }}/Dockerfile.musl"
+            image=local-musl-toolchain
+            docker buildx build --target base --load -t "$image" "$RUNNER_TEMP/tc"
+          fi
+          mkdir -p "$RUNNER_TEMP/ccache"
+          docker run --rm -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP/ccache:/ccache" \
+            -e BUN_SRC="$GITHUB_WORKSPACE/bun" -e BUN_VERSION="$BUN_VERSION" -e CCACHE_DIR=/ccache \
+            -e BUN_WEBKIT_RELEASE_BASE="https://github.com/$GITHUB_REPOSITORY/releases/download" \
+            "$image" sh "$GITHUB_WORKSPACE/legacy/ci/musl-build-bun.sh"
+      - if: always() && steps.have.outputs.yes != '1'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: bun-musl-ccache-${{ github.run_id }}
+      - name: Save
+        if: steps.have.outputs.yes != '1'
+        run: |
+          set -euo pipefail
+          mkdir bun-linux-x64-musl-legacy
+          cp bun/build/release/bun bun-linux-x64-musl-legacy/
+          zip -qr "$ASSET" bun-linux-x64-musl-legacy
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --notes "Build cache, untested."
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$ASSET"
+
+  bun-test:
+    needs: [plan, bun]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          gh release download "${{ needs.plan.outputs.bun }}" -p bun-linux-x64-musl-legacy.zip
+          unzip -q bun-linux-x64-musl-legacy.zip
+          docker run --rm -v "$PWD:/w" -w /w -e BUN_VERSION alpine:3.23 sh ci/musl-test.sh bun bun-linux-x64-musl-legacy/bun
+
+  web:
+    needs: [plan, bun-test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/cache@v4
+        id: c
+        with:
+          path: web
+          key: opencode-web-${{ env.OPENCODE_VERSION }}
+      - if: steps.c.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: anomalyco/opencode
+          ref: v2.6.7
+          path: opencode
+          sparse-checkout: /packages/desktop/
+          sparse-checkout-cone-mode: false
+      - if: steps.c.outputs.cache-hit != 'true'
+        working-directory: opencode/packages/desktop
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          v=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          cargo install wasm-bindgen-cli --version "$v" --locked --force
+      - if: steps.c.outputs.cache-hit != 'true'
+        working-directory: opencode/packages/desktop
+        shell: pwsh
+        env:
+          CARGO_INCREMENTAL: "0"
+          OPENCODE_WEB_FAST: "0"
+          OPENCODE_CHANNEL: latest
+        run: scripts/web.ps1 -NoServe -Out "$env:GITHUB_WORKSPACE/web"
+      - uses: actions/upload-artifact@v4
+        with: { name: web, path: web, if-no-files-found: error }
+
+  opencode:
+    needs: [plan, web]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      TAG: ${{ needs.plan.outputs.opencode }}
+      ASSET: opencode-linux-x64-musl-legacy.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: legacy }
+      - id: have
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$ASSET"; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
+      - if: steps.have.outputs.yes != '1'
+        uses: actions/checkout@v4
+        with: { repository: anomalyco/opencode, ref: "v2.6.7", path: opencode }
+      - if: steps.have.outputs.yes != '1'
+        uses: actions/download-artifact@v4
+        with: { name: web, path: web }
+      - name: Build and save
+        if: steps.have.outputs.yes != '1'
+        run: |
+          set -euo pipefail
+          gh release download "${{ needs.plan.outputs.bun }}" -R "$GITHUB_REPOSITORY" -p bun-linux-x64-musl-legacy.zip -O bun.zip
+          docker run --rm -v "$PWD:/w" alpine:3.23 sh /w/legacy/ci/musl-build-opencode.sh
+          sudo install -m755 opencode-bin opencode
+          tar -czf "$ASSET" opencode
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --notes "Build cache, untested."
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$ASSET"
+
+  opencode-test:
+    needs: [plan, opencode]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -euo pipefail
+          gh release download "${{ needs.plan.outputs.opencode }}" -p 'opencode-linux-x64-musl-legacy.tar.gz'
+          tar -xzf opencode-linux-x64-musl-legacy.tar.gz
+          docker run --rm -v "$PWD:/w" -w /w alpine:3.23 sh ci/musl-test.sh opencode opencode

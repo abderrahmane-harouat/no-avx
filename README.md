@@ -62,7 +62,7 @@ CPU lacks AVX support, strange crashes may occur
 
 ## <a name="install">🚀 Install</a>
 
-Works on any x86_64 Linux: Debian, Ubuntu, Mint, Arch Linux, Fedora, openSUSE...
+Works on any x86_64 Linux: Debian, Ubuntu, Mint, Arch Linux, Fedora, openSUSE, Alpine (musl: `opencode`, `claude` and `codex` only — the other tools need glibc)...
 
 **1. Run the command for the tool you want**
 

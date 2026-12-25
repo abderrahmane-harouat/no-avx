@@ -159,7 +159,7 @@ jobs:
           gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "Bun $VERSION for legacy x86-64 CPUs" --notes-file - <<EOF
           Bun $VERSION built for CPUs without SSE4.2/POPCNT/AVX: Core 2, Pentium Dual-Core, Celeron, Athlon 64 X2, Phenom II, ...
-          (\`-march=x86-64 -mcx16 -msahf\` across Bun, its Rust code, its C/C++ dependencies and JavaScriptCore; glibc 2.17+.)
+          (\`-march=x86-64 -mcx16 -msahf\` across Bun, its Rust code, its C/C++ dependencies and JavaScriptCore; glibc 2.17+ only.)
 
           - \`bun-linux-x64-legacy.zip\` — the \`bun\` binary
           - \`bun-linux-x64-legacy-profile.zip\` — with symbols

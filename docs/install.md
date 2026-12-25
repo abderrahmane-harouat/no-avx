@@ -27,6 +27,9 @@ where programs are) or run the installer again.
 
 ## Good to know
 
+- On Alpine (musl), install `bash` and `curl` first: `apk add bash curl`. Only `opencode`, `claude` and `codex`
+  have musl builds; the other tools are glibc-only (`gcompat` cannot run them), so the installer refuses them when
+  named and skips them in the default set.
 - **Don't run `opencode upgrade`.** It would replace this build with the official one, which crashes on old CPUs.
   Cline's auto-update is already turned off in this build, and so are Codex's update checks (both the start-up
   check and its background daemon's updater).
@@ -54,6 +57,7 @@ where programs are) or run the installer again.
 
 - It needs glibc 2.39 or newer: Ubuntu 24.04, Mint 22, Debian 13, Fedora 40, Arch. The installer checks and stops
   on an older system.
+- This MongoDB build is glibc-linked, so it does not run on musl-based systems (such as Alpine).
 - It uses the system's libcurl, OpenSSL 3 and libatomic. The installer installs the missing ones with
   your package manager, which asks for `sudo`.
 - Start a server with `mkdir -p ~/mongodb-data && mongod --dbpath ~/mongodb-data`.

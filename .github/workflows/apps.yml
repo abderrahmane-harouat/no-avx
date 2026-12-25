@@ -304,6 +304,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # TODO (musl): also publish opencode-linux-x64-musl-legacy.tar.gz (same one-file layout) into this release;
+  # install.sh already asks for that asset name on musl systems. It needs a legacy-floor musl Bun runtime to
+  # embed: cross-compiling with the glibc legacy Bun downloads the official musl runtime (needs SSE4.2), so
+  # first a musl lane in ci/build-bun.sh (workflow 2), then this build in an Alpine container with that bun
+  # as the host bun (upstream build.ts --single then picks the musl host target and its native parts).
+  # gcompat is not a shortcut: verified on Alpine 3.22 it loads the glibc binary (with a shim for its missing
+  # symbols) but the stdio-spawned server process crashes, breaking the TUI and models commands.
+  #
   # opencode 2.x: the CLI is packages/cli, built by its own script/build.ts as upstream's release workflow does
   # (models catalog first), but with the legacy Bun as the runtime. Besides Bun, 2.x embeds prebuilt native parts
   # (OpenTUI, opencode-pty, the file watcher, Iroh, fff): those are not rebuilt here, so they are scanned and the
@@ -520,5 +528,5 @@ jobs:
           fi
           gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create "$tag" -R "$GITHUB_REPOSITORY" --title "Tailwind CSS $VERSION standalone CLI for legacy x86-64 CPUs" \
-              --notes "The Tailwind CSS $VERSION standalone CLI (tailwindlabs/tailwindcss@v$VERSION, unmodified source) compiled with the legacy Bun $BUN_VERSION, so it runs on Core 2 / Pentium Dual-Core / Athlon 64 class CPUs. Linux x64 (glibc) only. Tested under QEMU (Conroe, Opteron_G2, SSE2 floor): builds with the bundled plugins and a JS config, --minify and --watch. The archive holds one file, \`tailwindcss-linux-x64\`, a drop-in for the official one."
+              --notes "The Tailwind CSS $VERSION standalone CLI (tailwindlabs/tailwindcss@v$VERSION, unmodified source) compiled with the legacy Bun $BUN_VERSION, so it runs on Core 2 / Pentium Dual-Core / Athlon 64 class CPUs. Linux x64 (glibc only). Tested under QEMU (Conroe, Opteron_G2, SSE2 floor): builds with the bundled plugins and a JS config, --minify and --watch. The archive holds one file, \`tailwindcss-linux-x64\`, a drop-in for the official one."
           gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/tailwindcss-linux-x64-legacy.tar.gz" "$RUNNER_TEMP/tailwindcss-SHA256SUMS"

@@ -8,15 +8,17 @@
 #   curl -fsSL .../install.sh | bash -s -- tailwindcss         # Tailwind CSS: installed only when named
 #   curl -fsSL .../install.sh | bash -s -- mongodb             # MongoDB (mongod, mongos): only when named
 #
-# Installs into ~/.local/bin (override with LEGACY_BIN_DIR). Any x86_64 Linux with glibc 2.17+: Debian/Ubuntu/Mint,
-# Arch, Fedora and openSUSE get QEMU (for agy, claude and codex) from their package manager when it is needed.
+# Installs into ~/.local/bin (override with LEGACY_BIN_DIR). Any x86_64 Linux: Debian/Ubuntu/Mint, Arch, Fedora
+# and openSUSE (glibc); on musl systems (Alpine) only opencode, claude and codex are supported (see musl_gate).
+# QEMU (for agy, claude and codex) comes from the distro's package manager when it is needed.
 set -euo pipefail
 
 REPO=abderrahmane-harouat/no-avx
 BIN=${LEGACY_BIN_DIR:-$HOME/.local/bin}
 SHARE=${LEGACY_SHARE_DIR:-$HOME/.local/share/legacy-cpu-agents}
 tools=("$@")
-[ ${#tools[@]} -gt 0 ] || tools=(bun opencode cline agy claude codex)
+explicit=0
+if [ ${#tools[@]} -gt 0 ]; then explicit=1; else tools=(bun opencode cline agy claude codex); fi
 
 # Everything the user sees. On a terminal: colours, a progress bar for each download and a spinner with the seconds
 # so far for each slow step, so it never looks stuck. In a pipe or a log: the same lines, plain.
@@ -74,27 +76,48 @@ asset_mb() {
     want && /"size":/ { gsub(/[^0-9]/, ""); printf " (%.0f MB)", $0 / 1048576; exit }' "$1" 2>/dev/null || true
 }
 
+is_musl() { [ -f /lib/libc.musl-x86_64.so.1 ] || { ldd /bin/ls 2>&1 || true; } | grep -q musl; }
+
 # Install packages with whichever package manager this distro has. <pacman names> <apt names> <dnf names>
-# <zypper names>: each one argument, the names in it separated by spaces.
+# <zypper names> <apk names>: each one argument, the names in it separated by spaces.
 pkg_install() {
+  local su=""
+  [ "$(id -u)" = 0 ] || { command -v sudo >/dev/null && su=sudo; }
   if command -v pacman >/dev/null; then
     # A stale package database names versions the mirrors have already deleted (404s). pacman still
     # succeeds if one mirror has the file, so hide that noise; if none has it, sync and upgrade
     # (Arch doesn't support -Sy without -u: a partial upgrade can break the system).
-    sudo pacman -S --needed --noconfirm $1 2>/dev/null || {
+    $su pacman -S --needed --noconfirm $1 2>/dev/null || {
       info "pacman's package database is out of date; running a full system upgrade (pacman -Syu) to get $1"
-      sudo pacman -Syu --needed --noconfirm $1
+      $su pacman -Syu --needed --noconfirm $1
     }
-  elif command -v apt-get >/dev/null; then sudo apt-get update && sudo apt-get install -y $2
-  elif command -v dnf >/dev/null; then sudo dnf install -y $3
-  elif command -v zypper >/dev/null; then sudo zypper --non-interactive install $4
+  elif command -v apt-get >/dev/null; then $su apt-get update && $su apt-get install -y $2
+  elif command -v dnf >/dev/null; then $su dnf install -y $3
+  elif command -v zypper >/dev/null; then $su zypper --non-interactive install $4
+  elif command -v apk >/dev/null; then $su apk add --no-cache $5
   else return 1
   fi
 }
 
+# On musl systems only opencode (musl build), claude (upstream musl build) and codex (upstream musl package)
+# are supported. The other tools here are glibc-only, and gcompat cannot run them: on Alpine 3.22 it rejects
+# symbols the Bun runtime needs, and even with a shim providing those, the runtime's spawned server process
+# crashes while plain commands work. Naming a glibc-only tool on musl is an error; the default set skips them.
+musl_gate() {
+  is_musl || return 0
+  local kept=() skipped=() t
+  for t in "${tools[@]}"; do
+    case "$t" in opencode|claude|codex) kept+=("$t") ;; *) skipped+=("$t") ;; esac
+  done
+  [ ${#skipped[@]} -eq 0 ] && return 0
+  [ $explicit = 1 ] && die "no musl build for: ${skipped[*]} (glibc-only builds; gcompat cannot run them). On musl, choose from: opencode claude codex"
+  warn "skipping ${skipped[*]} on this musl-based system (glibc-only builds); installing ${kept[*]}"
+  tools=("${kept[@]}")
+}
+
 [ "$(uname -s)" = Linux ] || die "this installer is for Linux"
 [ "$(uname -m)" = x86_64 ] || die "needs a 64-bit x86 CPU and a 64-bit (amd64) Linux; found $(uname -m)"
-command -v curl >/dev/null || die "install curl first (Arch: sudo pacman -S curl; Debian/Ubuntu: sudo apt-get install curl)"
+command -v curl >/dev/null || die "install curl first (Arch: sudo pacman -S curl; Debian/Ubuntu: sudo apt-get install curl; Alpine: apk add curl)"
 command -v tar >/dev/null || die "install tar first"
 
 flags=$(grep -m1 '^flags' /proc/cpuinfo || true)
@@ -134,7 +157,7 @@ fetch() {
   info "downloading $2$(asset_mb "$tmp/releases.json" "$1" "$2")"
   get "$base/$2" "$tmp/$2" || die "could not download $2; check the connection and run this again"
   if curl -fsSL -o "$tmp/$3" "$base/$3" 2>/dev/null; then
-    (cd "$tmp" && grep " $2\$" "$3" | sha256sum -c --quiet -) || die "checksum mismatch for $2; run this again"
+    (cd "$tmp" && grep " $2\$" "$3" | sha256sum -c - >/dev/null) || die "checksum mismatch for $2; run this again"
     ok "downloaded, checksum verified"
   else
     ok "downloaded"
@@ -167,13 +190,16 @@ install_bun() {
 }
 
 download_opencode() {
-  local tag; tag=$(latest_tag opencode-v) || true
+  local tag asset=opencode-linux-x64-legacy.tar.gz; tag=$(latest_tag opencode-v) || true
   [ -n "$tag" ] || die "no legacy opencode release found in $REPO"
+  is_musl && asset=opencode-linux-x64-musl-legacy.tar.gz
   step "opencode  ${D}$tag$N"
-  fetch "$tag" opencode-linux-x64-legacy.tar.gz opencode-SHA256SUMS
+  fetch "$tag" "$asset" opencode-SHA256SUMS
 }
 install_opencode() {
-  spin "unpacking" tar -xzf "$tmp/opencode-linux-x64-legacy.tar.gz" -C "$tmp" || fail "could not unpack opencode"
+  local asset=opencode-linux-x64-legacy.tar.gz
+  is_musl && asset=opencode-linux-x64-musl-legacy.tar.gz
+  spin "unpacking" tar -xzf "$tmp/$asset" -C "$tmp" || fail "could not unpack opencode"
   install -m755 "$tmp/opencode" "$BIN/opencode"
   ok "installed $(short "$BIN/opencode")"
   started opencode "$BIN/opencode" --version
@@ -215,9 +241,14 @@ download_mongodb() {
   local tag glibc; tag=$(latest_tag mongodb-v) || true
   [ -n "$tag" ] || die "no legacy mongodb release found in $REPO"
   step "mongodb  ${D}$tag$N"
-  glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}')
+  glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | awk '{print $2}') || true
   case "$glibc" in
-    "") die "MongoDB needs the GNU C library (glibc) 2.39 or newer; this system uses another C library" ;;
+    "")
+      if is_musl; then
+        die "MongoDB needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, Arch); this musl-based system cannot run this glibc-linked build"
+      fi
+      die "MongoDB needs the GNU C library (glibc) 2.39 or newer; this system uses another C library"
+      ;;
     2.[0-9] | 2.[0-2][0-9] | 2.3[0-8]) die "MongoDB needs glibc 2.39 or newer (Ubuntu 24.04, Debian 13, Fedora 40, Arch); this system has $glibc" ;;
   esac
   fetch "$tag" mongodb-linux-x64-legacy.tar.gz mongodb-SHA256SUMS
@@ -234,7 +265,7 @@ install_mongodb() {
   if [ -n "$lost" ]; then
     info "mongod needs system libraries that are missing: $lost"
     info "installing them with your package manager (sudo may ask for your password)"
-    pkg_install "curl openssl xz gcc-libs" "libcurl4 libssl3 liblzma5 libatomic1" "libcurl openssl-libs xz-libs libatomic" "libcurl4 libopenssl3 liblzma5 libatomic1" ||
+    pkg_install "curl openssl xz gcc-libs" "libcurl4 libssl3 liblzma5 libatomic1" "libcurl openssl-libs xz-libs libatomic" "libcurl4 libopenssl3 liblzma5 libatomic1" "curl openssl xz-libs libgcc gcompat" ||
       warn "could not install them; install libcurl, OpenSSL 3, liblzma and libatomic with your package manager"
   fi
   started mongod "$BIN/mongod" --version
@@ -262,7 +293,7 @@ probe_rc() {
 ensure_qemu() {
   command -v qemu-x86_64 >/dev/null && return
   info "installing QEMU with your package manager (sudo may ask for your password)"
-  pkg_install qemu-user qemu-user qemu-user qemu-linux-user ||
+  pkg_install qemu-user qemu-user qemu-user qemu-linux-user qemu-x86_64 ||
     die "could not install QEMU; install your distro's qemu-user package (it provides qemu-x86_64) and run this again"
   ok "QEMU installed"
 }
@@ -330,7 +361,7 @@ download_claude() {
   local ver platform=linux-x64 flat sum size
   step "claude  ${D}Claude Code, official build$N"
   # Same test as the official installer: a musl system (Alpine, Void musl) needs the musl build.
-  if [ -f /lib/libc.musl-x86_64.so.1 ] || ldd /bin/ls 2>&1 | grep -q musl; then platform=linux-x64-musl; fi
+  if is_musl; then platform=linux-x64-musl; fi
   spin "looking up the newest Claude Code" curl -fsSL --retry 3 -o "$tmp/claude.ver" "$CLAUDE_URL/latest" ||
     fail "could not reach downloads.claude.ai (it is not available in every country: https://www.anthropic.com/supported-countries)"
   ver=$(head -c 40 "$tmp/claude.ver" | tr -d '[:space:]')
@@ -342,7 +373,7 @@ download_claude() {
   [ -n "$sum" ] || die "Claude Code $ver has no $platform build in its manifest"
   info "downloading claude $ver${size:+ ($((size / 1048576)) MB)}"
   get "$CLAUDE_URL/$ver/$platform/claude" "$tmp/claude" || die "could not download Claude Code; check the connection and run this again"
-  echo "$sum  $tmp/claude" | sha256sum -c --quiet - || die "checksum mismatch for Claude Code $ver; run this again"
+  echo "$sum  $tmp/claude" | sha256sum -c - >/dev/null || die "checksum mismatch for Claude Code $ver; run this again"
   ok "downloaded, checksum verified"
 }
 install_claude() {
@@ -358,7 +389,7 @@ install_claude() {
   official claude "$dir/claude" USE_BUILTIN_RIPGREP=0 DISABLE_AUTOUPDATER=1
   if [ ! -L "$BIN/claude" ] && ! command -v rg >/dev/null; then
     info "installing ripgrep, which Claude Code searches files with (sudo may ask for your password)"
-    if pkg_install ripgrep ripgrep ripgrep ripgrep; then ok "ripgrep installed"
+    if pkg_install ripgrep ripgrep ripgrep ripgrep ripgrep; then ok "ripgrep installed"
     else warn "could not install ripgrep; install your distro's ripgrep package, or Claude Code cannot search files"
     fi
   fi
@@ -411,7 +442,7 @@ download_codex() {
   curl -fsSL --retry 3 -o "$tmp/codex-package_SHA256SUMS" \
     "https://github.com/openai/codex/releases/download/$tag/codex-package_SHA256SUMS" ||
     die "could not download the Codex CLI checksums"
-  (cd "$tmp" && grep " $asset\$" codex-package_SHA256SUMS | sha256sum -c --quiet -) ||
+  (cd "$tmp" && grep " $asset\$" codex-package_SHA256SUMS | sha256sum -c - >/dev/null) ||
     die "checksum mismatch for $asset; run this again"
   ok "downloaded, checksum verified"
 }
@@ -655,6 +686,8 @@ feed_tags() {
   curl -fsSL --retry 3 "https://github.com/$1/releases.atom" | grep -o '/releases/tag/[^"]*' |
     sed 's|.*/|"tag_name": "|; s|$|"|' > "$2" && [ -s "$2" ]
 }
+musl_gate
+
 case " ${tools[*]} " in *" bun "*|*" opencode "*|*" cline "*|*" tailwindcss "*|*" mongodb "*)
   spin "looking up the newest builds" curl -fsSL --retry 3 ${auth[@]+"${auth[@]}"} -o "$tmp/releases.json" \
     "https://api.github.com/repos/$REPO/releases?per_page=100" ||
@@ -675,8 +708,10 @@ done
 marker='# legacy-cpu-agents: keep the old-CPU builds first on PATH'
 echo
 say "Making new terminals find these builds first"
-for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
-  [ -f "$rc" ] || [ "$rc" = "$HOME/.bashrc" ] || continue
+for rc in "$HOME/.bashrc" "$HOME/.zshrc" "$HOME/.profile"; do
+  # .bashrc is always created, .zshrc only when the user has one. .profile too, plus on musl systems even when
+  # missing: Alpine's default login shell (ash) reads ~/.profile, not ~/.bashrc.
+  [ -f "$rc" ] || [ "$rc" = "$HOME/.bashrc" ] || { [ "$rc" = "$HOME/.profile" ] && is_musl; } || continue
   touch "$rc"
   # Drop our previous marker line and the export after it, then append them again.
   awk -v m="$marker" '$0 == m { skip = 1; next } skip { skip = 0; next } { print }' "$rc" >"$tmp/rc" && cat "$tmp/rc" >"$rc"

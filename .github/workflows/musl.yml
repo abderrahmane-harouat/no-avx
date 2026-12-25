@@ -84,6 +84,7 @@ jobs:
           SHA: ${{ needs.plan.outputs.sha }}
         run: |
           set -euo pipefail
+          exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
           for p in legacy/patches/webkit/*.patch; do git -C webkit apply "$GITHUB_WORKSPACE/$p"; done
           bash legacy/ci/build-webkit.sh webkit "$RUNNER_TEMP/bun-webkit"
           cd "$RUNNER_TEMP"
@@ -94,6 +95,12 @@ jobs:
           sed -n 's/^image=//p' "$GITHUB_OUTPUT" > toolchain-image-musl.txt
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --notes "Build cache, untested."
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber toolchain-image-musl.txt "$ASSET"
+      - name: Save failure log
+        if: failure()
+        run: |
+          gh release view musl-ci-logs -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create musl-ci-logs -R "$GITHUB_REPOSITORY" --prerelease --title musl-ci-logs --notes "Failure logs."
+          tail -c 400000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/$GITHUB_JOB.log"
+          gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/$GITHUB_JOB.log"
 
   webkit-test:
     needs: [plan, webkit]
@@ -137,6 +144,7 @@ jobs:
         if: steps.have.outputs.yes != '1'
         run: |
           set -euo pipefail
+          exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
           for p in legacy/patches/bun/*.patch; do git -C bun apply "$GITHUB_WORKSPACE/$p"; done
           gh release download "autobuild-${{ needs.plan.outputs.sha }}" -R "$GITHUB_REPOSITORY" -p toolchain-image-musl.txt -D "$RUNNER_TEMP"
           image=$(cat "$RUNNER_TEMP/toolchain-image-musl.txt")
@@ -165,6 +173,12 @@ jobs:
           zip -qr "$ASSET" bun-linux-x64-musl-legacy
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --notes "Build cache, untested."
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$ASSET"
+      - name: Save failure log
+        if: failure()
+        run: |
+          gh release view musl-ci-logs -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create musl-ci-logs -R "$GITHUB_REPOSITORY" --prerelease --title musl-ci-logs --notes "Failure logs."
+          tail -c 400000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/$GITHUB_JOB.log"
+          gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/$GITHUB_JOB.log"
 
   bun-test:
     needs: [plan, bun]
@@ -237,12 +251,19 @@ jobs:
         if: steps.have.outputs.yes != '1'
         run: |
           set -euo pipefail
+          exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
           gh release download "${{ needs.plan.outputs.bun }}" -R "$GITHUB_REPOSITORY" -p bun-linux-x64-musl-legacy.zip -O bun.zip
           docker run --rm -v "$PWD:/w" alpine:3.23 sh /w/legacy/ci/musl-build-opencode.sh
           sudo install -m755 opencode-bin opencode
           tar -czf "$ASSET" opencode
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --notes "Build cache, untested."
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber "$ASSET"
+      - name: Save failure log
+        if: failure()
+        run: |
+          gh release view musl-ci-logs -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create musl-ci-logs -R "$GITHUB_REPOSITORY" --prerelease --title musl-ci-logs --notes "Failure logs."
+          tail -c 400000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/$GITHUB_JOB.log"
+          gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/$GITHUB_JOB.log"
 
   opencode-test:
     needs: [plan, opencode]

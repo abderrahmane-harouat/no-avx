@@ -30,7 +30,10 @@ while IFS= read -r kv; do
   case "$kv" in MARCH_FLAG=*) continue ;; esac
   args+=(--build-arg "$kv")
 done < <(jq -r '.build_args | to_entries[] | "\(.key)=\(.value)"' <<<"$lane")
-args+=(--build-arg "MARCH_FLAG=--target=x86_64-unknown-linux-$libc $LEGACY_MARCH")
+# Alpine's own triple is x86_64-alpine-linux-musl: naming another one hides libstdc++'s headers.
+target="--target=x86_64-unknown-linux-gnu "
+[ $libc = musl ] && target=
+args+=(--build-arg "MARCH_FLAG=$target$LEGACY_MARCH")
 args+=(--build-arg "DEFAULT_CFLAGS=$default_cflags")
 
 base=()

@@ -433,6 +433,16 @@ download_codex() {
       fail "could not find the latest Codex CLI release; check the connection and run this again"
     tag=$(grep -o '/releases/tag/[^"]*' "$tmp/codex-release.atom" | sed 's|.*/||' |
       grep -E '^rust-v[0-9]+\.[0-9]+\.[0-9]+$' | head -1 || true)
+    if [ -z "$tag" ] && command -v git >/dev/null; then
+      # The atom feed's first page is flooded with alpha pre-releases upstream (no stable in it any more);
+      # list the tags directly and take the newest stable rust-vX.Y.Z.
+      info "looking up the newest stable Codex release from the git tags..."
+      local ver
+      ver=$(git ls-remote --tags https://github.com/openai/codex 'refs/tags/rust-v*' 2>/dev/null |
+        sed 's|.*/||; s/\^{}.*//; s/^rust-v//' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' |
+        awk -F. '{ printf "%06d.%06d.%06d %s\n", $1, $2, $3, $0 }' | sort | tail -1 | awk '{print $2}') || true
+      [ -n "$ver" ] && tag=rust-v$ver
+    fi
     [ -n "$tag" ] || die "could not find the latest stable Codex CLI release"
   fi
   if [ -s "$tmp/codex-release.json" ]; then mb=$(asset_mb "$tmp/codex-release.json" "$tag" "$asset"); fi

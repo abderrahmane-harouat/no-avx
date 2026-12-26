@@ -13,8 +13,9 @@ cd /w/opencode
 bun install --frozen-lockfile
 bun packages/core/script/update-models-snapshot.ts .cache/models-catalog/api.json
 cd packages/cli
+# Not --single: it skips every musl target, even when run on Alpine.
 OPENCODE_CHANNEL=latest OPENCODE_MODELS_SNAPSHOT=/w/opencode/.cache/models-catalog/api.json OPENCODE_WEB_DIR=/w/web \
-  bun run script/build.ts --single
+  OPENCODE_TARGET=linux-x64-musl bun run script/build.ts
 out=$(find dist -type f -path '*musl*/bin/opencode' | head -1)
 [ -n "$out" ] || { find dist -maxdepth 3; echo "no musl opencode binary" >&2; exit 1; }
 bash /w/legacy/ci/same-runtime.sh /root/.bun/bin/bun "$out"

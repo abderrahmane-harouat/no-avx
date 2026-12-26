@@ -1,5 +1,11 @@
 # Changes
 
+## 2026-12-26
+
+- **opencode 2.6.7 for Alpine (musl)**: a native build on a musl legacy Bun 1.5.0 and WebKit, added to
+  `opencode-v2.6.7-legacy`. Tested on emulated old CPUs and through `install.sh` on a clean Alpine; not yet on
+  physical old hardware. `install.sh` now adds `libstdc++` and `libgcc` on musl when missing.
+
 ## 2026-12-23
 
 - Tested on a **real old PC** again: the 2026-12-22 builds (**Bun 1.5.0**, **opencode 2.6.7** — including the

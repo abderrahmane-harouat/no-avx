@@ -18,3 +18,16 @@ Run the workflows in order from the Actions tab with the new versions: `1. WebKi
 - oven-sh deletes old toolchain images from ghcr.io. `2. Bun` then uses this repo's copy
   on ghcr.io, or builds the `base` stage of oven-sh/WebKit's Dockerfile at the
   pinned commit and keeps a copy.
+
+## The musl (Alpine) builds
+
+`11. musl opencode (Alpine)` in `.github/workflows/musl.yml` builds WebKit, Bun and opencode for musl. Set
+`BUN_VERSION` and `OPENCODE_VERSION` at the top (the web job's and opencode job's `ref: v…` must match), then
+start it from the Actions tab or with `gh workflow run musl.yml`.
+
+- Each build is saved in a `musl-cache-*` prerelease named after a hash of its inputs, so a rerun reuses what
+  already built. A failure during a compile restarts that compile; Bun also keeps a ccache.
+- Logs are attached to each run as `log-<job>` artifacts; failure logs are also in the `musl-ci-logs` prerelease.
+- Scripts: `ci/build-webkit.sh`, `ci/musl-build-bun.sh`, `ci/musl-build-opencode.sh`, `ci/musl-test.sh`.
+- The result is added to the `opencode-v<version>-legacy` release, so publish the glibc build of that version first.
+

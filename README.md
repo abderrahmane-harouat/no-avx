@@ -64,6 +64,14 @@ CPU lacks AVX support, strange crashes may occur
 
 Works on any x86_64 Linux: Debian, Ubuntu, Mint, Arch Linux, Fedora, openSUSE, Alpine (musl: `opencode`, `claude` and `codex` only — the other tools need glibc)...
 
+On Alpine, `opencode` is a native musl build for old CPUs (not gcompat, not QEMU). It needs `libstdc++` and
+`libgcc`; the installer adds them if they are missing.
+
+```sh
+apk add bash curl
+curl -fsSL https://raw.githubusercontent.com/abderrahmane-harouat/no-avx/main/install.sh | bash -s -- opencode
+```
+
 **1. Run the command for the tool you want**
 
 **opencode**
@@ -209,6 +217,9 @@ builds are run the same way and must crash, which proves the test works.
 > [On a real old PC](docs/testing.md#on-a-real-old-pc-physical-hardware). If you try it on yours, please
 > [open an issue](https://github.com/abderrahmane-harouat/no-avx/issues) with your CPU model and distribution,
 > whether it worked or not.
+
+The musl builds have their own workflow ([`musl.yml`](.github/workflows/musl.yml)): WebKit, then Bun, then
+opencode, each tested on Alpine under emulated old CPUs, and finally `install.sh` on a clean Alpine.
 
 ## <a name="more">📚 More</a>
 

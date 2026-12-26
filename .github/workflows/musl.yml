@@ -293,3 +293,40 @@ jobs:
         run: |
           cp test.log opencode-test.log
           gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber opencode-test.log
+
+  publish:
+    needs: [plan, opencode-test]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Add the tested build and its checksum to the release install.sh reads
+        env:
+          FROM: ${{ needs.plan.outputs.opencode }}
+        run: |
+          set -euo pipefail
+          tag="opencode-v$OPENCODE_VERSION-legacy" asset=opencode-linux-x64-musl-legacy.tar.gz
+          gh release download "$FROM" -R "$GITHUB_REPOSITORY" -p "$asset"
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" -p opencode-SHA256SUMS
+          # Keep every other line: the glibc checksum may be pinned elsewhere.
+          grep -v " $asset\$" opencode-SHA256SUMS > sums || true
+          sha256sum "$asset" >> sums
+          mv sums opencode-SHA256SUMS
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" --clobber "$asset" opencode-SHA256SUMS
+          cat opencode-SHA256SUMS
+
+  install-test:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh opencode on a clean Alpine
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/w" -e GITHUB_TOKEN="$GH_TOKEN" alpine:3.23 sh -c '
+            apk add --no-cache bash curl >/dev/null && bash /w/install.sh opencode && /root/.local/bin/opencode --version' 2>&1 | tee test.log
+      - name: Save failure log
+        if: failure()
+        run: |
+          cp test.log install-test.log
+          gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber install-test.log

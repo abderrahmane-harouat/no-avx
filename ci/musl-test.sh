@@ -8,10 +8,12 @@ old() { bash "$root/ci/old-cpus.sh" "$bin" "$@"; }
 case "$kind" in
   jsc) old "$root/ci/jit-smoke.js" ;;
   bun)
-    # Control: the official build must crash, which proves the emulation enforces the CPU model.
-    curl -fsSL -o /tmp/o.zip "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-x64-musl-baseline.zip"
-    unzip -oq /tmp/o.zip -d /tmp/o
-    CPUS=Conroe bash ci/old-cpus.sh --expect-sigill /tmp/o/bun-linux-x64-musl-baseline/bun -e 'console.log(1)'
+    # Control: POPCNT must fault, which proves the emulator enforces the CPU model. (The official Bun is no
+    # control: it checks CPUID and exits before running anything unsupported.)
+    apk add --no-cache gcc musl-dev >/dev/null
+    printf 'int main(void){unsigned long r;__asm__ volatile("popcnt %%1,%%0":"=r"(r):"r"(7UL));return (int)r-3;}\n' >/tmp/p.c
+    gcc -O2 -static -o /tmp/popcnt /tmp/p.c
+    CPUS="Conroe Opteron_G2 floor" bash ci/old-cpus.sh --expect-sigill /tmp/popcnt
     old --version
     old ci/bun-smoke.ts
     old ci/jit-smoke.js ;;

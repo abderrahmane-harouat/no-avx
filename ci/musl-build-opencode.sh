@@ -2,6 +2,7 @@
 # Build opencode 2.x on Alpine with the legacy musl Bun as the runtime it embeds.
 # Mounts: /w (workspace with legacy/, opencode/, web/, bun.zip)
 set -eux
+: "${OPENCODE_VERSION:?}"
 apk add --no-cache bash git curl unzip python3 py3-setuptools make g++ nodejs npm binutils libstdc++ libgcc
 mkdir -p /root/.bun/bin
 unzip -oq /w/bun.zip -d /tmp/bun

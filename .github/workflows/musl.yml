@@ -264,7 +264,7 @@ jobs:
           set -euo pipefail
           exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
           gh release download "${{ needs.plan.outputs.bun }}" -R "$GITHUB_REPOSITORY" -p bun-linux-x64-musl-legacy.zip -O bun.zip
-          docker run --rm -v "$PWD:/w" alpine:3.23 sh /w/legacy/ci/musl-build-opencode.sh
+          docker run --rm -v "$PWD:/w" -e OPENCODE_VERSION alpine:3.23 sh /w/legacy/ci/musl-build-opencode.sh
           sudo install -m755 opencode-bin opencode
           tar -czf "$ASSET" opencode
           gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create "$TAG" -R "$GITHUB_REPOSITORY" --prerelease --title "$TAG" --notes "Build cache, untested."

@@ -200,6 +200,11 @@ install_opencode() {
   local asset=opencode-linux-x64-legacy.tar.gz
   is_musl && asset=opencode-linux-x64-musl-legacy.tar.gz
   spin "unpacking" tar -xzf "$tmp/$asset" -C "$tmp" || fail "could not unpack opencode"
+  # The musl build links the C++ runtime dynamically, which a fresh Alpine doesn't have.
+  if is_musl && { [ ! -e /usr/lib/libstdc++.so.6 ] || [ ! -e /usr/lib/libgcc_s.so.1 ]; }; then
+    spin "installing libstdc++ and libgcc" pkg_install "" "" "" "" "libstdc++ libgcc" ||
+      fail "opencode needs libstdc++ and libgcc; install them (Alpine: apk add libstdc++ libgcc) and run this again"
+  fi
   install -m755 "$tmp/opencode" "$BIN/opencode"
   ok "installed $(short "$BIN/opencode")"
   started opencode "$BIN/opencode" --version

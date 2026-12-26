@@ -9,7 +9,12 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+
+# Never cancel a running build: the next run reuses what it saves.
+concurrency:
+  group: musl-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   BUN_VERSION: "1.5.0"
@@ -26,7 +31,9 @@ jobs:
       bun: ${{ steps.k.outputs.bun }}
       opencode: ${{ steps.k.outputs.opencode }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Cheap checks
         run: |
           for f in ci/musl-*.sh; do sh -n "$f"; done
@@ -45,6 +52,8 @@ jobs:
           { echo "sha=$sha"; echo "webkit=musl-cache-webkit-$w"; echo "bun=musl-cache-bun-$b"; echo "opencode=musl-cache-opencode-$o"; } | tee -a "$GITHUB_OUTPUT"
 
   webkit:
+    permissions:
+      contents: write
     needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 355
@@ -52,16 +61,17 @@ jobs:
       TAG: ${{ needs.plan.outputs.webkit }}
       ASSET: bun-webkit-linux-amd64-musl.tar.gz
     steps:
-      - uses: actions/checkout@v4
-        with: { path: legacy }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, path: legacy }
       - id: have
         run: |
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$ASSET"; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
       - if: steps.have.outputs.yes != '1'
         run: bash legacy/ci/free-disk.sh
       - if: steps.have.outputs.yes != '1'
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           repository: oven-sh/WebKit
           ref: ${{ needs.plan.outputs.sha }}
           path: webkit
@@ -75,7 +85,7 @@ jobs:
             !ManualTests/
             !WebDriverTests/
       - if: steps.have.outputs.yes != '1'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build and save
         if: steps.have.outputs.yes != '1'
         id: build
@@ -107,41 +117,72 @@ jobs:
           gh release view musl-ci-logs -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create musl-ci-logs -R "$GITHUB_REPOSITORY" --prerelease --title musl-ci-logs --notes "Failure logs."
           tail -c 400000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/$GITHUB_JOB.log"
           gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/$GITHUB_JOB.log"
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: log-webkit
+          path: |
+            ${{ runner.temp }}/*.log
+            test.log
+          if-no-files-found: ignore
+          retention-days: 30
 
   webkit-test:
+    permissions:
+      contents: write
     needs: [plan, webkit]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      WEBKIT_TAG: ${{ needs.plan.outputs.webkit }}
+      WEBKIT_SHA: ${{ needs.plan.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: |
           set -euo pipefail
-          gh release download "${{ needs.plan.outputs.webkit }}" -p 'bun-webkit-*' -p toolchain-image-musl.txt
+          exec > >(tee "$RUNNER_TEMP/webkit-test.log") 2>&1
+          gh release download "${WEBKIT_TAG}" -p 'bun-webkit-*' -p toolchain-image-musl.txt
           tar -xzf bun-webkit-linux-amd64-musl.tar.gz bun-webkit/bin/jsc
           docker run --rm -v "$PWD:/w" -w /w alpine:3.23 sh ci/musl-test.sh jsc bun-webkit/bin/jsc
-          tag="autobuild-${{ needs.plan.outputs.sha }}"
+          tag="autobuild-${WEBKIT_SHA}"
           gh release upload "$tag" --clobber bun-webkit-linux-amd64-musl.tar.gz toolchain-image-musl.txt
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: log-webkit-test
+          path: |
+            ${{ runner.temp }}/*.log
+            test.log
+          if-no-files-found: ignore
+          retention-days: 30
 
   bun:
+    permissions:
+      contents: write
     needs: [plan, webkit-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 355
     env:
+      WEBKIT_SHA: ${{ needs.plan.outputs.sha }}
       TAG: ${{ needs.plan.outputs.bun }}
       ASSET: bun-linux-x64-musl-legacy.zip
     steps:
-      - uses: actions/checkout@v4
-        with: { path: legacy }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, path: legacy }
       - id: have
         run: |
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$ASSET"; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
       - if: steps.have.outputs.yes != '1'
         run: bash legacy/ci/free-disk.sh
       - if: steps.have.outputs.yes != '1'
-        uses: actions/checkout@v4
-        with: { repository: oven-sh/bun, ref: "bun-v1.5.0", path: bun }
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, repository: oven-sh/bun, ref: "bun-v1.5.0", path: bun }
       - if: steps.have.outputs.yes != '1'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ccache
           key: bun-musl-ccache-${{ github.run_id }}
@@ -152,11 +193,11 @@ jobs:
           set -euo pipefail
           exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
           for p in legacy/patches/bun/*.patch; do git -C bun apply "$GITHUB_WORKSPACE/$p"; done
-          gh release download "autobuild-${{ needs.plan.outputs.sha }}" -R "$GITHUB_REPOSITORY" -p toolchain-image-musl.txt -D "$RUNNER_TEMP"
+          gh release download "autobuild-${WEBKIT_SHA}" -R "$GITHUB_REPOSITORY" -p toolchain-image-musl.txt -D "$RUNNER_TEMP"
           image=$(cat "$RUNNER_TEMP/toolchain-image-musl.txt")
           if ! docker pull -q "$image"; then
             mkdir -p "$RUNNER_TEMP/tc"
-            curl -fsSL -o "$RUNNER_TEMP/tc/Dockerfile" "https://raw.githubusercontent.com/oven-sh/WebKit/${{ needs.plan.outputs.sha }}/Dockerfile.musl"
+            curl -fsSL -o "$RUNNER_TEMP/tc/Dockerfile" "https://raw.githubusercontent.com/oven-sh/WebKit/${WEBKIT_SHA}/Dockerfile.musl"
             image=local-musl-toolchain
             docker buildx build --target base --load -t "$image" "$RUNNER_TEMP/tc"
           fi
@@ -166,7 +207,7 @@ jobs:
             -e BUN_WEBKIT_RELEASE_BASE="https://github.com/$GITHUB_REPOSITORY/releases/download" \
             "$image" sh "$GITHUB_WORKSPACE/legacy/ci/musl-build-bun.sh"
       - if: always() && steps.have.outputs.yes != '1'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ccache
           key: bun-musl-ccache-${{ github.run_id }}
@@ -185,16 +226,32 @@ jobs:
           gh release view musl-ci-logs -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create musl-ci-logs -R "$GITHUB_REPOSITORY" --prerelease --title musl-ci-logs --notes "Failure logs."
           tail -c 400000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/$GITHUB_JOB.log"
           gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/$GITHUB_JOB.log"
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: log-bun
+          path: |
+            ${{ runner.temp }}/*.log
+            test.log
+          if-no-files-found: ignore
+          retention-days: 30
 
   bun-test:
+    permissions:
+      contents: write
     needs: [plan, bun]
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    env:
+      BUN_TAG: ${{ needs.plan.outputs.bun }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: |
           set -euo pipefail
-          gh release download "${{ needs.plan.outputs.bun }}" -p bun-linux-x64-musl-legacy.zip
+          gh release download "${BUN_TAG}" -p bun-linux-x64-musl-legacy.zip
           unzip -q bun-linux-x64-musl-legacy.zip
           docker run --rm -v "$PWD:/w" -w /w -e BUN_VERSION alpine:3.23 sh ci/musl-test.sh bun bun-linux-x64-musl-legacy/bun 2>&1 | tee test.log
       - name: Save failure log
@@ -202,20 +259,31 @@ jobs:
         run: |
           cp test.log bun-test.log
           gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber bun-test.log
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: log-bun-test
+          path: |
+            ${{ runner.temp }}/*.log
+            test.log
+          if-no-files-found: ignore
+          retention-days: 30
 
   web:
     needs: [plan, bun-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/cache@v4
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: c
         with:
           path: web
           key: opencode-web-${{ env.OPENCODE_VERSION }}
       - if: steps.c.outputs.cache-hit != 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           repository: anomalyco/opencode
           ref: v2.6.7
           path: opencode
@@ -236,34 +304,37 @@ jobs:
           OPENCODE_WEB_FAST: "0"
           OPENCODE_CHANNEL: latest
         run: scripts/web.ps1 -NoServe -Out "$env:GITHUB_WORKSPACE/web"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: web, path: web, if-no-files-found: error }
 
   opencode:
+    permissions:
+      contents: write
     needs: [plan, web]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
+      BUN_TAG: ${{ needs.plan.outputs.bun }}
       TAG: ${{ needs.plan.outputs.opencode }}
       ASSET: opencode-linux-x64-musl-legacy.tar.gz
     steps:
-      - uses: actions/checkout@v4
-        with: { path: legacy }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, path: legacy }
       - id: have
         run: |
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' 2>/dev/null | grep -qx "$ASSET"; then echo yes=1 >> "$GITHUB_OUTPUT"; fi
       - if: steps.have.outputs.yes != '1'
-        uses: actions/checkout@v4
-        with: { repository: anomalyco/opencode, ref: "v2.6.7", path: opencode }
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false, repository: anomalyco/opencode, ref: "v2.6.7", path: opencode }
       - if: steps.have.outputs.yes != '1'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: web, path: web }
       - name: Build and save
         if: steps.have.outputs.yes != '1'
         run: |
           set -euo pipefail
           exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
-          gh release download "${{ needs.plan.outputs.bun }}" -R "$GITHUB_REPOSITORY" -p bun-linux-x64-musl-legacy.zip -O bun.zip
+          gh release download "${BUN_TAG}" -R "$GITHUB_REPOSITORY" -p bun-linux-x64-musl-legacy.zip -O bun.zip
           docker run --rm -v "$PWD:/w" -e OPENCODE_VERSION alpine:3.23 sh /w/legacy/ci/musl-build-opencode.sh
           # "opencode" here is the source checkout: package from a folder of its own.
           mkdir pkg && install -m755 opencode-bin pkg/opencode
@@ -276,16 +347,32 @@ jobs:
           gh release view musl-ci-logs -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create musl-ci-logs -R "$GITHUB_REPOSITORY" --prerelease --title musl-ci-logs --notes "Failure logs."
           tail -c 400000 "$RUNNER_TEMP/build.log" > "$RUNNER_TEMP/$GITHUB_JOB.log"
           gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/$GITHUB_JOB.log"
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: log-opencode
+          path: |
+            ${{ runner.temp }}/*.log
+            test.log
+          if-no-files-found: ignore
+          retention-days: 30
 
   opencode-test:
+    permissions:
+      contents: write
     needs: [plan, opencode]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      OPENCODE_TAG: ${{ needs.plan.outputs.opencode }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: |
           set -euo pipefail
-          gh release download "${{ needs.plan.outputs.opencode }}" -p 'opencode-linux-x64-musl-legacy.tar.gz'
+          gh release download "${OPENCODE_TAG}" -p 'opencode-linux-x64-musl-legacy.tar.gz'
           tar -xzf opencode-linux-x64-musl-legacy.tar.gz
           docker run --rm -v "$PWD:/w" -w /w alpine:3.23 sh ci/musl-test.sh opencode opencode 2>&1 | tee test.log
       - name: Save failure log
@@ -319,7 +406,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: install.sh opencode on a clean Alpine
         run: |
           set -euo pipefail
@@ -330,3 +419,13 @@ jobs:
         run: |
           cp test.log install-test.log
           gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber install-test.log
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: log-opencode-test
+          path: |
+            ${{ runner.temp }}/*.log
+            test.log
+          if-no-files-found: ignore
+          retention-days: 30

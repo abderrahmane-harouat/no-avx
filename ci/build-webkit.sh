@@ -43,6 +43,14 @@ else
   echo "::warning::$image is not on ghcr.io any more; building the toolchain stage from the Dockerfile"
 fi
 
+# The musl build lost its runner: keep the build tree on disk, not in RAM, and run one job fewer.
+if [ $libc = musl ]; then
+  sed 's|^RUN --mount=type=tmpfs,target=/webkitbuild \\$|RUN mkdir -p /webkitbuild \&\& \\|; s|cmake --build /webkitbuild |cmake --build /webkitbuild --parallel 3 |' \
+    "$dockerfile" > Dockerfile.lowmem
+  grep -q 'mkdir -p /webkitbuild' Dockerfile.lowmem && grep -q -- '--parallel 3' Dockerfile.lowmem || { echo "low-memory edit did not apply" >&2; exit 1; }
+  dockerfile=Dockerfile.lowmem
+fi
+
 set -x
 docker buildx build -f "$dockerfile" --platform linux/amd64 --progress=plain "${args[@]}" "${base[@]}" \
   --target=artifact --output "type=local,dest=$out" .

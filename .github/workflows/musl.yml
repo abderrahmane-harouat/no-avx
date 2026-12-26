@@ -85,6 +85,12 @@ jobs:
         run: |
           set -euo pipefail
           exec > >(tee "$RUNNER_TEMP/build.log") 2>&1
+          gh release view musl-ci-logs >/dev/null 2>&1 -R "$GITHUB_REPOSITORY" || gh release create musl-ci-logs -R "$GITHUB_REPOSITORY" --prerelease --title musl-ci-logs --notes "Build logs."
+          ( while sleep 300; do
+              { date -u; free -g; df -h / /mnt; tail -n 200 "$RUNNER_TEMP/build.log"; } > "$RUNNER_TEMP/webkit-progress.log" 2>&1
+              gh release upload musl-ci-logs -R "$GITHUB_REPOSITORY" --clobber "$RUNNER_TEMP/webkit-progress.log" >/dev/null 2>&1 || true
+            done ) &
+          trap "kill $! 2>/dev/null || true" EXIT
           for p in legacy/patches/webkit/*.patch; do git -C webkit apply "$GITHUB_WORKSPACE/$p"; done
           bash legacy/ci/build-webkit.sh webkit "$RUNNER_TEMP/bun-webkit"
           cd "$RUNNER_TEMP"
